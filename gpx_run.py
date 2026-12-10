@@ -179,6 +179,13 @@ def generate_run(lat, lon, distance_km, pace, shape, seed, start_dt, out):
 
 
 def main():
+    # Windows 控制台默认编码不是 UTF-8（比如 cp1252），打印中文会崩；
+    # 先把标准输出/错误流改成 UTF-8（失败就跳过，不影响生成）。
+    for _s in (sys.stdout, sys.stderr):
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="生成逼真跑步轨迹 GPX（健悦校园规则校准）")
     ap.add_argument("--lat", type=float, required=True, help="中心点纬度")
     ap.add_argument("--lon", type=float, required=True, help="中心点经度")
