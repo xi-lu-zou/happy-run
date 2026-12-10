@@ -14,11 +14,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
       - name: 安装依赖
         run: pip install pymobiledevice3 pyinstaller
+
       - name: 生成路线文件
         shell: powershell
         run: |
@@ -27,6 +30,7 @@ jobs:
           New-Item -ItemType Directory -Force gpx | Out-Null
           Move-Item -Path run-*.gpx -Destination gpx/
           Move-Item -Path test-1km.gpx -Destination gpx/
+
       - name: 打包 exe
         run: >
           pyinstaller --onefile --noconsole --clean
@@ -34,10 +38,12 @@ jobs:
           --collect-all pymobiledevice3
           --add-data "gpx;gpx"
           happy_run.py
+
       - name: 自检
         run: |
           .\dist\快乐跑步.exe --self-test
           if (Test-Path self-test-result.txt) { Get-Content self-test-result.txt }
+
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
