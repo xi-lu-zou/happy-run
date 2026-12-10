@@ -12,6 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+    run:
+    shell: pwsh
     steps:
       - uses: actions/checkout@v4
 
@@ -55,4 +58,4 @@ jobs:
           } else {
             gh release create $tag "dist/快乐跑步.exe" --title "快乐跑步 $ver" --notes "Windows 免安装版：下载 快乐跑步.exe，双击打开就能用。Python 和 pymobiledevice3 已打进去了，iTunes 需装一次（应用内有设置向导）。"
           }
-          exit 0
+        
