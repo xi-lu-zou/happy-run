@@ -59,3 +59,16 @@ jobs:
             gh release create $tag "dist/快乐跑步.exe" --title "快乐跑步 $ver" --notes "Windows 免安装版：下载 快乐跑步.exe，双击打开就能用。Python 和 pymobiledevice3 已打进去了，iTunes 需装一次（应用内有设置向导）。"
           }
         
+
+      - name: 重命名附件
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = (Select-String -Path happy_run.py -Pattern 'APP_VERSION = "([^"]+)"').Matches.Groups[1].Value
+          $tag = "v$ver"
+          $id = gh api "repos/xi-lu-zou/happy-run/releases/tags/$tag" --jq '.assets[] | select(.name=="default.exe") | .id'
+          if ($id) {
+            $newName = gh api -X PATCH "repos/xi-lu-zou/happy-run/releases/assets/$id" -f name="快乐跑步.exe" --jq '.name'
+            if ($newName -ne "快乐跑步.exe") { throw "重命名失败" }
+          }
