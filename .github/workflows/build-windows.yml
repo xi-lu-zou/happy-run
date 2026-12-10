@@ -14,14 +14,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: 安装依赖
         run: pip install pymobiledevice3 pyinstaller
-
       - name: 生成路线文件
         shell: powershell
         run: |
@@ -30,7 +27,6 @@ jobs:
           New-Item -ItemType Directory -Force gpx | Out-Null
           Move-Item -Path run-*.gpx -Destination gpx/
           Move-Item -Path test-1km.gpx -Destination gpx/
-
       - name: 打包 exe
         run: >
           pyinstaller --onefile --noconsole --clean
@@ -38,16 +34,19 @@ jobs:
           --collect-all pymobiledevice3
           --add-data "gpx;gpx"
           happy_run.py
-
       - name: 自检
         run: |
           .\dist\快乐跑步.exe --self-test
           if (Test-Path self-test-result.txt) { Get-Content self-test-result.txt }
-
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload v1.0.0 "dist/快乐跑步.exe" --clobber
-          gh release delete-asset v1.0.0 default.exe --yes 2>$null
+          $ver = (Select-String -Path happy_run.py -Pattern 'APP_VERSION = "([^"]+)"').Matches.Groups[1].Value
+          $tag = "v$ver"
+          if (gh release view $tag --json tagName 2>$null) {
+            gh release upload $tag "dist/快乐跑步.exe" --clobber
+          } else {
+            gh release create $tag "dist/快乐跑步.exe" --title "快乐跑步 $ver" --notes "Windows 免安装版：下载 快乐跑步.exe，双击打开就能用。Python 和 pymobiledevice3 已打进去了，iTunes 需装一次（应用内有设置向导）。"
+          }
           exit 0
