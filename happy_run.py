@@ -9,6 +9,9 @@
 流程：连接手机 → 定到起点 → 手机上点开始跑步并扫脸
       → 点“开始跑步”播放路线 → 跑完点结束 → 点“恢复真实位置”
 
+更新：点“检查更新”就能一键升到最新版（仓库已公开，直接从 GitHub 下载替换）。
+      也可以勾上“启动时自动检查更新”，打开就自动查。
+
 依赖（电脑上只需装一次）：
   1. iTunes（苹果官网版，装一次，装的是苹果的手机驱动）
   2. Python 3.10 以上（python.org，安装时勾选 Add to PATH）
@@ -25,6 +28,7 @@
   快乐跑步.exe --self-test                          # 自检（供打包流程验证）
 """
 
+import json
 import math
 import os
 import queue
@@ -35,18 +39,22 @@ import sys
 import threading
 import time
 import tkinter as tk
+import urllib.error
+import urllib.request
 import webbrowser
 from datetime import datetime, timezone
 from tkinter import messagebox, scrolledtext, ttk
 
 APP_NAME = "快乐跑步"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 START_LAT = 29.42343          # 科学城校区中心纬度
 START_LON = 106.31295         # 科学城校区中心经度
 START_NAME = "科学城校区"
 DONE_KM = 2.79                # 学期已完成里程
 TARGET_KM = 50.0              # 学期目标里程
 ITUNES_URL = "https://www.apple.com.cn/itunes/download/"
+REPO_API_LATEST = "https://api.github.com/repos/xi-lu-zou/happy-run/releases/latest"
+CONFIG_NAME = "快乐跑步_设置.json"
 
 FROZEN = getattr(sys, "frozen", False)
 
@@ -237,6 +245,86 @@ def self_test():
     return 0 if ok else 1
 
 
+# ---------------------------------------------------------------- 一键更新
+
+def config_path():
+    """设置文件位置：打包版放 exe 旁边，源码版放脚本旁边。"""
+    if FROZEN:
+        base = os.path.dirname(sys.executable)
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, CONFIG_NAME)
+
+
+def load_config():
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            cfg = json.load(f)
+            return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    try:
+        with open(config_path(), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def parse_version(tag):
+    """'v1.1.0' -> (1, 1, 0)；解析失败返回 (0,)。"""
+    tag = str(tag).strip().lstrip("vV")
+    parts = []
+    for p in tag.split("."):
+        try:
+            parts.append(int(p))
+        except ValueError:
+            break
+    return tuple(parts) if parts else (0,)
+
+
+def fetch_latest_release(timeout=15):
+    """从 GitHub 取最新 Release（仓库已公开，不用登录）。"""
+    req = urllib.request.Request(
+        REPO_API_LATEST,
+        headers={"User-Agent": "HappyRun/%s" % APP_VERSION,
+                 "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def check_update_async(app, silent):
+    """后台检查更新。silent=True 时只在有新版时弹窗，没新版不打扰。"""
+    def _run():
+        try:
+            rel = fetch_latest_release()
+        except Exception as e:  # noqa: BLE001 - 网络问题直接报给用户
+            if not silent:
+                app.after(0, lambda: messagebox.showerror(
+                    APP_NAME, "检查更新失败：%s" % e))
+            return
+        tag = rel.get("tag_name", "")
+        if parse_version(tag) <= parse_version(APP_VERSION):
+            if not silent:
+                app.after(0, lambda: messagebox.showinfo(
+                    APP_NAME, "已经是最新版（v%s）。" % APP_VERSION))
+            return
+        asset_url = None
+        for a in rel.get("assets", []):
+            if a.get("name", "").lower().endswith(".exe"):
+                asset_url = a.get("browser_download_url")
+                break
+        if not asset_url:
+            if not silent:
+                app.after(0, lambda: messagebox.showinfo(
+                    APP_NAME, "发现新版本 %s，但没找到安装包。" % tag))
+            return
+        app.after(0, lambda: app.ask_update(tag, asset_url))
+    threading.Thread(target=_run, daemon=True).start()
+
+
 # ---------------------------------------------------------------- 设置向导
 
 class SetupWizard(tk.Toplevel):
@@ -326,6 +414,7 @@ class HappyRunApp(tk.Tk):
 
         self.pymd = find_pymd()
         self.pymd_ok = self._check_pymd()
+        self.config = load_config()
         self.log_q = queue.Queue()
         self.set_proc = None       # 定到起点用的后台进程
         self.play_proc = None      # 播放路线用的后台进程
@@ -353,6 +442,9 @@ class HappyRunApp(tk.Tk):
             self._log("就绪。先点“① 连接手机”，再按顺序往下走。")
         # 首次打开：自动跑一次环境检测，有没过的项就弹出设置向导
         self.after(800, self._maybe_show_wizard)
+        # 启动时自动检查更新（默认开，可在界面上关掉）
+        if self.config.get("auto_check_update", True):
+            self.after(1500, lambda: check_update_async(self, silent=True))
 
     # ---------------------------------------------------------- 界面
     def _build_ui(self):
@@ -374,8 +466,10 @@ class HappyRunApp(tk.Tk):
         btns.pack(fill="x", padx=10, pady=4)
         self.btn_connect = ttk.Button(btns, text="① 连接手机", command=self.on_connect)
         self.btn_wizard = ttk.Button(btns, text="设置向导", command=self.open_wizard)
+        self.btn_update = ttk.Button(btns, text="检查更新", command=self.on_check_update)
         self.btn_connect.pack(side="left", expand=True, fill="x", padx=3)
         self.btn_wizard.pack(side="left", expand=True, fill="x", padx=3)
+        self.btn_update.pack(side="left", expand=True, fill="x", padx=3)
 
         btns2 = ttk.Frame(self)
         btns2.pack(fill="x", padx=10, pady=4)
@@ -385,6 +479,17 @@ class HappyRunApp(tk.Tk):
                                     command=self.on_clear)
         self.btn_pin.pack(side="left", expand=True, fill="x", padx=3)
         self.btn_clear.pack(side="left", expand=True, fill="x", padx=3)
+
+        upd = ttk.Frame(self)
+        upd.pack(fill="x", padx=10, pady=2)
+        self.var_auto_update = tk.BooleanVar(
+            value=self.config.get("auto_check_update", True))
+        ttk.Checkbutton(upd, text="启动时自动检查更新",
+                        variable=self.var_auto_update,
+                        command=self._on_auto_update_toggle).pack(side="left")
+        self.var_update = tk.StringVar(value="")
+        tk.Label(upd, textvariable=self.var_update, font=("Microsoft YaHei", 9),
+                 anchor="w").pack(side="left", padx=8)
 
         runbox = ttk.LabelFrame(self, text="跑步")
         runbox.pack(fill="x", padx=10, pady=6)
@@ -456,6 +561,77 @@ class HappyRunApp(tk.Tk):
 
     def _wizard_done(self):
         self.wizard = None
+
+    # ---------------------------------------------------------- 一键更新
+    def on_check_update(self):
+        self.var_update.set("正在检查更新……")
+        check_update_async(self, silent=False)
+
+    def _on_auto_update_toggle(self):
+        self.config["auto_check_update"] = bool(self.var_auto_update.get())
+        save_config(self.config)
+
+    def ask_update(self, tag, url):
+        if not messagebox.askyesno(
+                APP_NAME,
+                "发现新版本 %s（当前 v%s），要现在更新吗？\n下载完会自动替换并重新打开。"
+                % (tag, APP_VERSION)):
+            self.var_update.set("")
+            return
+        self.var_update.set("正在下载新版本……")
+        threading.Thread(target=self._do_update, args=(url,), daemon=True).start()
+
+    def _set_update_progress(self, pct, done, total):
+        self.bar["value"] = pct
+        self.var_update.set("正在下载更新：%.1f / %.1f MB（%.0f%%）" % (
+            done / 1024 / 1024, total / 1024 / 1024, pct))
+        self.var_prog.set("正在下载更新，请稍等……")
+
+    def _do_update(self, url):
+        # 源码版没有 exe 可替换，直接打开下载页
+        if not FROZEN:
+            self.after(0, lambda: webbrowser.open(
+                "https://github.com/xi-lu-zou/happy-run/releases/latest"))
+            self.after(0, lambda: self.var_update.set("源码版：已打开下载页。"))
+            return
+        exe_path = sys.executable
+        exe_dir = os.path.dirname(exe_path)
+        new_path = os.path.join(exe_dir, "快乐跑步_新版.exe")
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "HappyRun/%s" % APP_VERSION})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                done = 0
+                with open(new_path, "wb") as f:
+                    while True:
+                        chunk = r.read(1024 * 256)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            pct = done / total * 100.0
+                            self.after(0, lambda p=pct, d=done, t=total:
+                                       self._set_update_progress(p, d, t))
+            # 写一个更新脚本：等本程序退出后替换 exe、重新打开、再把自己删掉
+            bat_path = os.path.join(exe_dir, "更新快乐跑步.bat")
+            bat = ('@echo off\r\nchcp 65001 >nul\r\n'
+                   'timeout /t 2 /nobreak >nul\r\n'
+                   'move /y "%s" "%s"\r\n'
+                   'start "" "%s"\r\n'
+                   'del "%%~f0"\r\n' % (new_path, exe_path, exe_path))
+            with open(bat_path, "w", encoding="utf-8") as f:
+                f.write(bat)
+            subprocess.Popen(
+                [bat_path],
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.after(0, self._on_close)
+        except Exception as e:  # noqa: BLE001 - 下载失败直接报给用户
+            self.after(0, lambda: messagebox.showerror(
+                APP_NAME, "更新失败：%s" % e))
+            self.after(0, lambda: self.var_update.set(""))
 
     # ---------------------------------------------------------- 路线
     def _load_gpx_list(self):
