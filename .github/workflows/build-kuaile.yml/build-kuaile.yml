@@ -1,0 +1,77 @@
+name: 打包快乐跑步 2.0（RealRun 定制版）
+
+# 推送到 main 分支就自动打包；也可以在 Actions 页面手动触发。
+# 注意：本仓库只放定制 overlay（改动的文件 + 新增文件），不放 RealRun 全量代码。
+# 打包时先克隆上游 RealRun，再把 overlay 覆盖上去。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: overlay
+
+      - name: 克隆 RealRun 上游
+        run: git clone --depth 1 https://github.com/Obladi0617/ios-realrun.git realrun
+
+      - name: 覆盖定制文件
+        run: |
+          # overlay 以 zip 形式放在仓库根目录（overlay-kuaile.zip），先解压再覆盖。
+          # 若以后改为直接放文件，也兼容：没有 zip 时直接复制 overlay 内容。
+          if (Test-Path overlay\overlay-kuaile.zip) {
+            Expand-Archive -Path overlay\overlay-kuaile.zip -DestinationPath overlay-extracted -Force
+            Copy-Item -Path overlay-extracted\overlay-kuaile\* -Destination realrun\ -Recurse -Force
+          } else {
+            Copy-Item -Path overlay\* -Destination realrun\ -Recurse -Force
+          }
+          # workflow 自身不进打包目录；overlay 里的其余文件全部覆盖上游同名文件
+          Get-ChildItem realrun -File -Recurse | Select-Object -First 5 FullName
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        working-directory: realrun
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: 打包（PyInstaller + Inno Setup）
+        working-directory: realrun
+        run: |
+          $py = (Get-Command python).Source
+          .\build_kuaile.ps1 -PythonPath $py
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = (Select-String -Path realrun\app_info.py -Pattern 'APP_VERSION = "([^"]+)"').Matches.Groups[1].Value
+          $tag = "v$ver"
+          $installer = "realrun\dist\v$ver\installer\快乐跑步-Setup.exe"
+          if (-not (Test-Path $installer)) { throw "找不到安装包：$installer" }
+          if (gh release view $tag --json tagName 2>$null) {
+            gh release upload $tag $installer --clobber
+          } else {
+            gh release create $tag $installer --title "快乐跑步 $ver" --notes "基于 iOS RealRun 定制的健悦校园跑步应用。下载 快乐跑步-Setup.exe 安装，打开就能用（内置 12-11~12-20 十次路线 + 1 公里测试路线）。"
+          }
+          # 校验资产名：gh 上传中文文件名可能丢成 default.exe，若丢了就用 API 改回来
+          $name = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.assets[] | select(.name=="快乐跑步-Setup.exe") | .name'
+          if (-not $name) {
+            $id = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.assets[] | select(.name=="default.exe") | .id'
+            if ($id) {
+              gh api -X PATCH "repos/${{ github.repository }}/releases/assets/$id" -f name="快乐跑步-Setup.exe" --jq '.name'
+            }
+          }
