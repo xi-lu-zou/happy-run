@@ -1,0 +1,58 @@
+name: 打包 Windows exe
+
+# 推送到 main 分支就自动打包；也可以在 Actions 页面手动触发
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: pip install pymobiledevice3 pyinstaller
+
+      - name: 生成路线文件
+        shell: powershell
+        run: |
+          python gpx_run.py --batch 10 --lat 29.42343 --lon 106.31295 --seed 20261211
+          python gpx_run.py --lat 29.42343 --lon 106.31295 --distance 1.0 --pace 6.5 --seed 99 --out test-1km.gpx
+          New-Item -ItemType Directory -Force gpx | Out-Null
+          Move-Item -Path run-*.gpx -Destination gpx/
+          Move-Item -Path test-1km.gpx -Destination gpx/
+
+      - name: 打包 exe
+        run: >
+          pyinstaller --onefile --noconsole --clean
+          --name "快乐跑步"
+          --collect-all pymobiledevice3
+          --add-data "gpx;gpx"
+          happy_run.py
+
+      - name: 自检
+        run: |
+          .\dist\快乐跑步.exe --self-test
+          if (Test-Path self-test-result.txt) { Get-Content self-test-result.txt }
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: 快乐跑步 v1.0.0
+          body: |
+            Windows 免安装版：下载下面的 快乐跑步.exe，双击打开就能用。
+            Python 和 pymobiledevice3 都打进去了，不用再装。
+
+            还需要装一次 iTunes（苹果的手机驱动），打开应用后有设置向导会带你装。
+            手机：iPhone（iOS 17.4 及以上），开开发者模式，用数据线连电脑。
+          files: dist/快乐跑步.exe
