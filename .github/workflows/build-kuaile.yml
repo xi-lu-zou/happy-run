@@ -57,6 +57,9 @@ jobs:
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # checkout 用了 path: overlay，工作目录下没有 .git，gh 认不出仓库；
+          # 必须用 GH_REPO 明确告诉 gh 操作哪个仓库，否则 gh release 会 404 失败。
+          GH_REPO: ${{ github.repository }}
         run: |
           $ver = (Select-String -Path realrun\app_info.py -Pattern 'APP_VERSION = "([^"]+)"').Matches.Groups[1].Value
           $tag = "v$ver"
