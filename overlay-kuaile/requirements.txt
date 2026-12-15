@@ -1,0 +1,6 @@
+# 快乐跑步依赖（tkinter 界面版，不需要 pywebview / 前端）。
+pymobiledevice3>=11.49.1
+PyYAML>=6.0.1
+geopy>=2.4.1
+# 地图卫星图是 JPEG，tkinter 自带 PhotoImage 解不了，必须用 Pillow 转一次。
+Pillow>=10.0

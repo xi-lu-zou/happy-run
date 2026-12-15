@@ -1,0 +1,79 @@
+[
+  {
+    "file": "campus-1211.geojson",
+    "date": "2026-12-11",
+    "distance_m": 4956,
+    "pace_min_km": 7.21,
+    "duration_s": 2160
+  },
+  {
+    "file": "campus-1212.geojson",
+    "date": "2026-12-12",
+    "distance_m": 4458,
+    "pace_min_km": 7.24,
+    "duration_s": 1951
+  },
+  {
+    "file": "campus-1213.geojson",
+    "date": "2026-12-13",
+    "distance_m": 4949,
+    "pace_min_km": 7.02,
+    "duration_s": 2103
+  },
+  {
+    "file": "campus-1214.geojson",
+    "date": "2026-12-14",
+    "distance_m": 4455,
+    "pace_min_km": 6.92,
+    "duration_s": 1865
+  },
+  {
+    "file": "campus-1215.geojson",
+    "date": "2026-12-15",
+    "distance_m": 4950,
+    "pace_min_km": 6.37,
+    "duration_s": 1907
+  },
+  {
+    "file": "campus-1216.geojson",
+    "date": "2026-12-16",
+    "distance_m": 4458,
+    "pace_min_km": 6.69,
+    "duration_s": 1803
+  },
+  {
+    "file": "campus-1217.geojson",
+    "date": "2026-12-17",
+    "distance_m": 4953,
+    "pace_min_km": 6.44,
+    "duration_s": 1927
+  },
+  {
+    "file": "campus-1218.geojson",
+    "date": "2026-12-18",
+    "distance_m": 4452,
+    "pace_min_km": 6.63,
+    "duration_s": 1786
+  },
+  {
+    "file": "campus-1219.geojson",
+    "date": "2026-12-19",
+    "distance_m": 4950,
+    "pace_min_km": 7.74,
+    "duration_s": 2317
+  },
+  {
+    "file": "campus-1220.geojson",
+    "date": "2026-12-20",
+    "distance_m": 4456,
+    "pace_min_km": 7.35,
+    "duration_s": 1980
+  },
+  {
+    "file": "campus-test-1km.geojson",
+    "date": "test",
+    "distance_m": 1082,
+    "pace_min_km": 6.37,
+    "duration_s": 417
+  }
+]
