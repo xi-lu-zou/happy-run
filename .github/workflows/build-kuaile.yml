@@ -68,7 +68,7 @@ jobs:
           if (gh release view $tag --json tagName 2>$null) {
             gh release upload $tag $installer --clobber
           } else {
-            gh release create $tag $installer --title "快乐跑步 $ver" --notes "基于 iOS RealRun 定制的健悦校园跑步应用。下载 快乐跑步-Setup.exe 安装，打开就能用（内置 12-11~12-20 十次路线 + 1 公里测试路线）。"
+            gh release create $tag $installer --title "快乐跑步 $ver" --notes "定制的校园跑应用。下载 快乐跑步-Setup.exe 安装，打开就能用（内置 12-11~12-20 十次路线 + 1 公里测试路线）。"
           }
           # 校验资产名：gh 上传中文文件名可能丢成 default.exe，若丢了就用 API 改回来
           $name = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.assets[] | select(.name=="快乐跑步-Setup.exe") | .name'
