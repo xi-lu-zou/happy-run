@@ -4,6 +4,9 @@ name: 打包 Windows exe
 on:
   push:
     branches: [main]
+    paths-ignore:
+    - '**.md'
+    - '.github/**'
   workflow_dispatch:
 
 permissions:
