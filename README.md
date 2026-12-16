@@ -6,6 +6,9 @@
 
 **[下载 Windows 安装包](https://github.com/xi-lu-zou/happy-run/releases/latest/download/快乐跑步-Setup.exe)** · [版本记录](https://github.com/xi-lu-zou/happy-run/releases)
 
+## 2.4.2
+- 跑满的设备立刻解锁自己的「起点/轨迹」，不用等另一台跑完；选了新起点自动停掉终点保持、固定到新起点。
+
 ## 2.4.1
 - 下面总进度按设备分行：有几台显示几条（各自已推/用时/配速+进度条）。
 - 每台设备行新增「起点/轨迹」：可单独给那台选起点、画轨迹，只影响那台；

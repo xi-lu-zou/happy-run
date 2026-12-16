@@ -617,7 +617,7 @@ class RunnerApp:
                    "stopping": False, "sim_active": False,
                    "restore_pending": False, "progress": "", "progress_m": 0.0,
                    "progress_s": 0.0, "progress_target_m": 0.0,
-                   "route": None, "start": None,
+                   "route": None, "start": None, "finished": False, "pending_hold": None,
                    "hold_revision": 0, "index": len(self._device_order)}
             self.devices[udid] = dev
             if udid not in self._device_order:
@@ -717,6 +717,8 @@ class RunnerApp:
         self._refresh_device_rows()
 
     def _device_status_text(self, dev):
+        if dev.get("finished"):
+            return "已跑满，定位保持在终点，可重新选起点"
         if dev.get("run_active"):
             return dev.get("progress") or "模拟中"
         if dev.get("hold_active"):
@@ -739,6 +741,7 @@ class RunnerApp:
             status_var.set(self._device_status_text(dev))
             busy = dev.get("process") is not None
             start_btn.configure(state="disabled" if (dev.get("run_active") or dev.get("stopping")
+                                or (busy and not dev.get("hold_active"))
                                 or self.updating or self.closing) else "normal")
             if route_btn is not None:
                 route_btn.configure(state="disabled" if (dev.get("run_active")
@@ -823,6 +826,7 @@ class RunnerApp:
             return
         run, pace, minutes, profile, target_m = params
         dev = self._device(udid)
+        dev["finished"] = False
         lat_off, lng_off, speed_factor, delay = device_offset(dev["index"], udid)
         if dev.get("route"):
             # 这台单独选了起点/画了轨迹：用它自己的路线，不再自动平移错开。
@@ -1022,6 +1026,11 @@ class RunnerApp:
                     self._reset_progress(udid)
                     self.refresh_buttons()
                 elif "定位保持在" in value:
+                    # 这台跑满了、定位保持在终点：标记完成，它自己的
+                    # 「起点/轨迹」立刻解锁，不用等另一台跑完（2.4.2）。
+                    if dev:
+                        dev["finished"] = True
+                        dev["run_active"] = False
                     self.status.set(value.strip())
                     self.refresh_buttons()
                 else:
@@ -1043,6 +1052,7 @@ class RunnerApp:
                     dev["process"] = None
                     dev["hold_active"] = False
                     dev["run_active"] = False
+                    dev["finished"] = False
                     dev["progress"] = ""
                     if task == "恢复真实定位" and value == 0:
                         dev["sim_active"] = False
@@ -1065,6 +1075,11 @@ class RunnerApp:
                     if dev.get("restore_pending"):
                         dev["restore_pending"] = False
                         self.restore_device(udid)
+                    elif dev.get("pending_hold"):
+                        # 跑完后重新选了起点：旧的终点保持进程已停，
+                        # 现在把这台的定位固定到新起点。
+                        lat, lng = dev.pop("pending_hold")
+                        self.apply_hold_point_device(udid, lat, lng)
                     if was_hold and self._hold_apply_state[0] == "pending":
                         self._hold_apply_state = ("failed", "保持定位已结束，请检查日志。")
                     if was_hold and not self._any_hold_active():
@@ -1302,6 +1317,14 @@ class RunnerApp:
         if dev.get("hold_active") and dev.get("process") is not None:
             self.write_log(f"[{dev['name'] or udid}] 起点已更新，正在应用…")
         elif dev.get("process") is not None:
+            if dev.get("finished"):
+                # 已跑满、进程在保持终点：先停它，退出后自动固定到新起点，
+                # 另一台还在跑也不受影响。
+                dev["pending_hold"] = (lat, lng)
+                dev["start"] = (lat, lng)
+                self.write_log(f"[{dev['name'] or udid}] 已跑满，正在切换到新起点…")
+                self.stop_device(udid)
+                return True, "正在切换到新起点…"
             self.write_log(f"[{dev['name'] or udid}] 有任务正在运行，跳过保持定位。")
             self._hold_apply_state = ("failed", "有任务正在运行。")
             return False, "有任务正在运行，先停止再选起点。"

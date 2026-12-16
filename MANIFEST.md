@@ -1,4 +1,4 @@
-# 快乐跑步 2.4.1 overlay 清单
+# 快乐跑步 2.4.2 overlay 清单
 
 本目录 = 要放进 xi-lu-zou/happy-run 仓库的全部定制文件（27 个）。
 打包时先克隆上游 Obladi0617/ios-realrun，再把这些文件覆盖到同名位置。
