@@ -335,6 +335,14 @@ class RunnerApp:
         self.update_button = ttk.Button(header, text="检查更新", command=self.check_update)
         self.update_button.pack(side="right")
         ttk.Label(header, text=f"v{APP_VERSION}", style="Muted.TLabel").pack(side="right", padx=12)
+        try:
+            import activation as _activation
+            _ok, _info = _activation.activation_status()
+            _act_text = _activation.status_text(_info if _ok else None)
+        except Exception:  # noqa: BLE001 - 状态显示失败不挡主界面
+            _act_text = ""
+        if _act_text:
+            ttk.Label(header, text=_act_text, style="Muted.TLabel").pack(side="right", padx=4)
 
         backend_row = ttk.Frame(self.root)
         backend_row.pack(fill="x", padx=28)
@@ -1376,6 +1384,126 @@ class RunnerApp:
         self.root.destroy()
 
 
+def show_activation_gate(root):
+    """未激活时先弹激活窗口。激活成功返回 True，关掉窗口返回 False。
+
+    检查更新不设门槛：没激活也能点“检查更新”升到新版。
+    """
+    import activation
+
+    result = {"ok": False}
+    root.title("快乐跑步 · 激活")
+    root.geometry("620x460")
+    root.minsize(560, 420)
+    root.configure(bg="#f2f4f7")
+    frame = ttk.Frame(root, padding=28)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="快乐跑步", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(frame, text="个人开发的跑步测试软件 · 禁止商用 · 作者：息鹭",
+              style="Muted.TLabel").pack(anchor="w", pady=(2, 16))
+    ttk.Label(frame, text="第一次使用需要激活码。把下面的机器码发给作者，"
+                          "作者会给你一个绑这台电脑的激活码，粘贴进来点“激活”就行。"
+                          "激活一次以后，软件更新不用重新激活。",
+              style="TLabel", wraplength=540, justify="left").pack(anchor="w")
+    machine = activation.machine_code()
+    row = ttk.Frame(frame)
+    row.pack(fill="x", pady=(16, 8))
+    ttk.Label(row, text="本机机器码", style="TLabel").pack(side="left")
+    machine_var = tk.StringVar(value=machine)
+    machine_entry = ttk.Entry(row, textvariable=machine_var, state="readonly",
+                              font=("Consolas", 12, "bold"))
+    machine_entry.pack(side="left", fill="x", expand=True, padx=12)
+
+    def copy_machine():
+        root.clipboard_clear()
+        root.clipboard_append(machine)
+        message.set("机器码已复制，发给作者就行。")
+
+    ttk.Button(row, text="复制机器码", command=copy_machine).pack(side="right")
+    ttk.Label(frame, text="激活码（整串粘贴）", style="TLabel").pack(anchor="w", pady=(10, 4))
+    code_text = tk.Text(frame, height=4, wrap="word", font=("Consolas", 10),
+                        bg="#ffffff", fg="#1a202c", relief="solid", borderwidth=1)
+    code_text.pack(fill="x")
+    message = tk.StringVar(value="")
+    ttk.Label(frame, textvariable=message, style="Status.TLabel",
+              wraplength=540, justify="left").pack(anchor="w", pady=(10, 0))
+    buttons = ttk.Frame(frame)
+    buttons.pack(fill="x", pady=(16, 0))
+
+    def do_activate():
+        code = code_text.get("1.0", "end").strip()
+        if not code:
+            message.set("先把激活码粘贴进来。")
+            return
+        ok, info = activation.save_activation(code)
+        if not ok:
+            message.set(str(info))
+            return
+        result["ok"] = True
+        root.destroy()
+
+    def do_update():
+        message.set("正在检查更新…")
+
+        def check():
+            try:
+                from app_update import latest_update
+                update = latest_update()
+            except Exception as error:  # noqa: BLE001 - 界面提示即可
+                root.after(0, lambda: message.set(f"检查更新失败：{error}"))
+                return
+            if update is None:
+                root.after(0, lambda: message.set(
+                    f"当前 v{APP_VERSION}，没有更新的正式版本。"))
+                return
+
+            def offer():
+                if not messagebox.askyesno(
+                        "发现新版本",
+                        f"发现 v{update.version}（{update.size / 1024 / 1024:.1f} MB）。"
+                        "\n是否下载安装包？下载后将验证 SHA256。"):
+                    message.set("已取消更新。")
+                    return
+                message.set("正在下载更新…")
+                threading.Thread(target=download, daemon=True).start()
+
+            def download():
+                try:
+                    from app_update import download_update
+                    path = download_update(update)
+                except Exception as error:  # noqa: BLE001
+                    root.after(0, lambda: message.set(f"下载更新失败：{error}"))
+                    return
+
+                def finish():
+                    if not getattr(sys, "frozen", False):
+                        message.set(f"安装包已下载并通过校验：{path}")
+                        return
+                    if messagebox.askyesno(
+                            "准备安装",
+                            "安装包已验证。现在关闭程序并启动新版安装向导吗？"):
+                        try:
+                            external_popen([str(path), f"/DIR={APP_DIR}",
+                                            "/NORESTART"])
+                        except OSError as error:
+                            message.set(f"启动安装失败：{error}")
+                            return
+                        root.destroy()
+
+                root.after(0, finish)
+
+            root.after(0, offer)
+
+        threading.Thread(target=check, daemon=True).start()
+
+    ttk.Button(buttons, text="检查更新", command=do_update).pack(side="left")
+    ttk.Button(buttons, text="退出", command=root.destroy).pack(side="right", padx=(8, 0))
+    ttk.Button(buttons, text="激活", style="Accent.TButton",
+               command=do_activate).pack(side="right")
+    root.mainloop()
+    return result["ok"]
+
+
 def main():
     _enable_dpi_awareness()
     multiprocessing.freeze_support()
@@ -1384,6 +1512,29 @@ def main():
     if not acquire_gui_instance():
         activate_existing_instance()
         raise SystemExit
+    import activation
+    activated, _info = activation.activation_status()
+    if not activated:
+        gate_root = tk.Tk()
+        # 激活窗口也要有主界面的样式（标题/按钮/状态色）。
+        style = ttk.Style(gate_root)
+        style.theme_use("clam")
+        style.configure("TFrame", background="#f2f4f7")
+        style.configure("TLabel", background="#f2f4f7", foreground="#1a202c",
+                        font=("Microsoft YaHei", 10))
+        style.configure("Title.TLabel", background="#f2f4f7", foreground="#1a202c",
+                        font=("Microsoft YaHei", 22, "bold"))
+        style.configure("Muted.TLabel", background="#f2f4f7", foreground="#64748b",
+                        font=("Microsoft YaHei", 9))
+        style.configure("Status.TLabel", background="#f2f4f7", foreground="#b45309",
+                        font=("Microsoft YaHei", 10, "bold"))
+        style.configure("TButton", background="#ffffff", foreground="#1a202c",
+                        borderwidth=1, bordercolor="#cbd5e1", padding=(14, 8),
+                        font=("Microsoft YaHei", 10, "bold"))
+        style.configure("Accent.TButton", background="#16a34a", foreground="#ffffff",
+                        borderwidth=1, bordercolor="#15803d")
+        if not show_activation_gate(gate_root):
+            raise SystemExit
     app_root = tk.Tk()
     RunnerApp(app_root)
     app_root.mainloop()

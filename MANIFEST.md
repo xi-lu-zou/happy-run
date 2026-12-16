@@ -1,9 +1,10 @@
-# 快乐跑步 2.2.3 overlay 清单
+# 快乐跑步 2.4.0 overlay 清单
 
 本目录 = 要放进 xi-lu-zou/happy-run 仓库的全部定制文件（27 个）。
 打包时先克隆上游 Obladi0617/ios-realrun，再把这些文件覆盖到同名位置。
 
-## 新增文件（16 个）
+## 新增文件
+- activation.py + ed25519_pure.py（2.4.0 离线签名激活码：软件只内置公钥，作者专属码永久不限电脑，给别人的码限期绑机器码，激活状态存用户数据目录、更新不重激活，未激活也能检查更新；launcher.py 启动先过激活门，标题栏显示激活状态）（16 个）
 - campus-1211.geojson ~ campus-1220.geojson（10 条校园路线，12-11~12-20）
 - campus-test-1km.geojson（1 公里测试路线）
 - campus_runs.py（路线数据 + 健悦校园规则校验 + 手画轨迹注册；register_custom_route 可传绝对路径，worker 按绝对路径读；pace_to_speed / speed_to_pace 对 0、负数、非数字报 ValueError，不再静默崩）
