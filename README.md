@@ -6,6 +6,11 @@
 
 **[下载 Windows 安装包](https://github.com/xi-lu-zou/happy-run/releases/latest/download/快乐跑步-Setup.exe)** · [版本记录](https://github.com/xi-lu-zou/happy-run/releases)
 
+## 2.4.1
+- 下面总进度按设备分行：有几台显示几条（各自已推/用时/配速+进度条）。
+- 每台设备行新增「起点/轨迹」：可单独给那台选起点、画轨迹，只影响那台；
+  没单独选的照旧用公共起点+自动偏移。单独轨迹的目标里程仍按主界面填的跑。
+
 ## 激活码（2.4.0 起）
 
 首次打开会显示本机机器码，把机器码发给作者，拿到激活码后整串粘贴激活。

@@ -78,7 +78,7 @@ BACKENDS = {"iPhone / iPad（USB）": "ios"}
 GUIDE_TEXT = (
     "健悦校园跑步顺序（请按顺序做）：\n"
     "1. 用数据线连 iPhone，解锁并点“信任此电脑”，再点“检查设备”。\n"
-    "2. 点“选择起点”，在地图上选起点、画轨迹（也可以直接填公里数用校园路线）。\n"
+    "2. 点“选择起点”，在地图上选起点、画轨迹（也可以直接填公里数用校园路线）；每台设备行里也有“起点/轨迹”，可单独给那台选。\n"
     "3. 在地图里点“修改定位”，先把手机定位改到起点；去手机上打开高德地图或苹果地图，确认蓝点已经到了起点位置，再点“确定”。\n"
     "4. 打开微信 → 健悦校园小程序，点“开始跑步”，扫脸。\n"
     "5. 扫脸通过后，立刻回电脑点“开始模拟”，路线马上开始播放。\n"
@@ -617,6 +617,7 @@ class RunnerApp:
                    "stopping": False, "sim_active": False,
                    "restore_pending": False, "progress": "", "progress_m": 0.0,
                    "progress_s": 0.0, "progress_target_m": 0.0,
+                   "route": None, "start": None,
                    "hold_revision": 0, "index": len(self._device_order)}
             self.devices[udid] = dev
             if udid not in self._device_order:
@@ -709,7 +710,10 @@ class RunnerApp:
             restore_btn = ttk.Button(row, text="恢复", style="Warn.TButton",
                                      command=lambda u=udid: self.restore_device(u))
             restore_btn.pack(side="right", padx=(8, 0))
-            self._row_widgets[udid] = (status_var, start_btn, stop_btn, restore_btn)
+            route_btn = ttk.Button(row, text="起点/轨迹",
+                                   command=lambda u=udid: self.choose_start_device(u))
+            route_btn.pack(side="right", padx=(8, 0))
+            self._row_widgets[udid] = (status_var, start_btn, stop_btn, restore_btn, route_btn)
         self._refresh_device_rows()
 
     def _device_status_text(self, dev):
@@ -721,10 +725,14 @@ class RunnerApp:
             return (dev.get("task") or "任务") + "中"
         if dev.get("sim_active"):
             return "已停止推送，定位未恢复"
+        if dev.get("route"):
+            return f"已连接 · {dev['route']['label']}"
         return "已连接"
 
     def _refresh_device_rows(self):
-        for udid, (status_var, start_btn, stop_btn, restore_btn) in self._row_widgets.items():
+        for udid, widgets in self._row_widgets.items():
+            status_var, start_btn, stop_btn, restore_btn = widgets[:4]
+            route_btn = widgets[4] if len(widgets) > 4 else None
             dev = self.devices.get(udid)
             if dev is None:
                 continue
@@ -732,6 +740,9 @@ class RunnerApp:
             busy = dev.get("process") is not None
             start_btn.configure(state="disabled" if (dev.get("run_active") or dev.get("stopping")
                                 or self.updating or self.closing) else "normal")
+            if route_btn is not None:
+                route_btn.configure(state="disabled" if (dev.get("run_active")
+                                    or self.updating or self.closing) else "normal")
             stop_btn.configure(state="normal" if (busy and not dev.get("stopping")) else "disabled")
             restore_btn.configure(state="disabled" if (self.updating or self.closing) else "normal")
 
@@ -813,6 +824,16 @@ class RunnerApp:
         run, pace, minutes, profile, target_m = params
         dev = self._device(udid)
         lat_off, lng_off, speed_factor, delay = device_offset(dev["index"], udid)
+        if dev.get("route"):
+            # 这台单独选了起点/画了轨迹：用它自己的路线，不再自动平移错开。
+            run = dev["route"]
+            lat_off, lng_off = 0.0, 0.0
+            ok, message = validate_campus_settings(
+                run["file"], pace_to_speed(pace), minutes, distance_m=target_m)
+            if not ok:
+                messagebox.showerror("不符合健悦校园规则",
+                                     f"[{dev['name'] or udid}] {message}")
+                return
         if dev.get("hold_active") and dev.get("process") is not None:
             from app_settings import write_start_signal
             _hold, signal_file, _stop = device_files(udid)
@@ -1266,6 +1287,110 @@ class RunnerApp:
             self.choose_start()
 
 
+    def apply_hold_point_device(self, udid, lat, lng):
+        """只把这一台的定位改到它自己的起点（精确点，不做自动偏移）。"""
+        from fixed_location import write_point
+        dev = self._device(udid)
+        hold_file, signal_file, _stop = device_files(udid)
+        self._hold_apply_state = ("pending", "正在设置起点坐标…")
+        try:
+            dev["hold_revision"] += 1
+            write_point(hold_file, {"revision": dev["hold_revision"],
+                                    "latitude": lat, "longitude": lng})
+        except OSError as error:
+            return False, f"写定点文件失败：{error}"
+        if dev.get("hold_active") and dev.get("process") is not None:
+            self.write_log(f"[{dev['name'] or udid}] 起点已更新，正在应用…")
+        elif dev.get("process") is not None:
+            self.write_log(f"[{dev['name'] or udid}] 有任务正在运行，跳过保持定位。")
+            self._hold_apply_state = ("failed", "有任务正在运行。")
+            return False, "有任务正在运行，先停止再选起点。"
+        else:
+            try:
+                signal_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if not self.execute_device(
+                    udid, ("--hold-and-run", "--hold-point", str(hold_file),
+                           "--start-signal", str(signal_file)),
+                    name="保持起点定位"):
+                self._hold_apply_state = ("failed", "保持定位启动失败，请看日志。")
+                return False, "保持定位启动失败，请看日志。"
+            dev["hold_active"] = True
+            dev["sim_active"] = True
+        dev["start"] = (lat, lng)
+        self._sim_active = True
+        self.refresh_buttons()
+        return True, "正在设置起点坐标…"
+
+    def choose_start_device(self, udid):
+        """每台单独选起点/画轨迹：只影响这一台，其他设备照旧用公共设置。
+        没单独选过的设备仍走公共起点+自动偏移（老行为不变）。"""
+        dev = self._device(udid)
+        if dev.get("run_active"):
+            return
+        try:
+            pace = float(self.pace.get())
+        except (TypeError, ValueError):
+            messagebox.showerror("配置错误", "配速请填数字（分/公里）。")
+            return
+        from app_settings import custom_route_path
+        from campus_runs import CAMPUS_CENTER, register_custom_route
+        from map_picker import MapPickerDialog, save_custom_route
+        center = dev.get("start") or self._last_start or (
+            CAMPUS_CENTER["lat"], CAMPUS_CENTER["lng"])
+        center_label = "这台的起点" if dev.get("start") else (
+            "上次起点" if self._last_start else "校园中心")
+        target_m = self.target_distance_m()
+        auto_run = pick_route_for_distance(target_m) if target_m is not None else None
+        auto_label = auto_run["label"] if auto_run else "校园路线"
+        result = MapPickerDialog(
+            self.root, center=center, center_label=center_label,
+            pace_min_km=pace, auto_label=auto_label,
+            campus_center=(CAMPUS_CENTER["lat"], CAMPUS_CENTER["lng"]),
+            on_apply_location=lambda lat, lng: self.apply_hold_point_device(udid, lat, lng),
+            get_apply_state=lambda: self._hold_apply_state).show()
+        if result is None:
+            return
+        try:
+            if result["mode"] == "auto":
+                # 选校园路线 = 取消这台的单独轨迹，回到公共设置。
+                dev["route"] = None
+                run = auto_run or self.selected_run()
+                if run is None:
+                    messagebox.showerror("配置错误", "目标里程请填数字（公里），比如 3、4.5、5。")
+                    return
+                lat, lng = route_start(BASE_DIR / run["file"])
+                hold_started = bool(result.get("hold_started"))
+                self.write_log(f"[{dev['name'] or udid}] 用校园路线 {run['label']}，"
+                               f"起点（{lat:.5f}, {lng:.5f}）")
+            else:
+                points = result["points"]
+                length_m = result["length_m"]
+                tag = hashlib.sha1(udid.encode()).hexdigest()[:10]
+                route_path = custom_route_path().with_name(f"custom-route-{tag}.geojson")
+                save_custom_route(route_path, points)
+                run = register_custom_route(length_m, path=route_path)
+                run = dict(run, label=f"单独轨迹 {length_m / 1000:.2f} 公里")
+                dev["route"] = run
+                lat, lng = points[0]
+                hold_started = bool(result.get("hold_started"))
+                self.write_log(f"[{dev['name'] or udid}] 单独轨迹 {length_m / 1000:.2f} 公里"
+                               f"已保存，起点（{lat:.5f}, {lng:.5f}）；目标里程仍按上面填的跑。")
+            dev["start"] = (lat, lng)
+            if hold_started:
+                self.write_log(f"[{dev['name'] or udid}] 轨迹已确认，保持定位继续跑。")
+            else:
+                ok, message = self.apply_hold_point_device(udid, lat, lng)
+                if not ok:
+                    self.write_log(f"[{dev['name'] or udid}] 保持定位启动失败：{message}")
+            self._refresh_device_rows()
+            self.refresh_buttons()
+        except Exception as error:  # noqa: BLE001
+            self.write_log(f"选起点失败：{error}")
+            messagebox.showerror("选起点失败",
+                                 f"没能把定位固定在起点：{error}\n请重试，或先点“检查设备”确认手机连着。")
+
     def apply_hold_point(self, lat, lng):
         """把所有已识别设备的定位改到起点（每台按各自偏移错开几米）。
         返回 (ok, message) 供地图“修改定位”轮询。"""
@@ -1275,6 +1400,11 @@ class RunnerApp:
         started = 0
         for udid in udids:
             dev = self._device(udid)
+            if dev.get("route"):
+                # 单独选了起点/轨迹的设备不跟公共起点走，保持它自己的。
+                self.write_log(f"[{dev['name'] or udid}] 已单独选起点，公共起点不覆盖它。")
+                started += 1
+                continue
             lat_off, lng_off, _sf, _delay = device_offset(dev["index"], udid)
             hold_file, signal_file, _stop = device_files(udid)
             try:
