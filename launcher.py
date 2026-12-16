@@ -430,10 +430,12 @@ class RunnerApp:
         # 电脑已推送的数据，不是手机收到的数据——旁边小字说明了对照方法。
         progress_panel = ttk.Frame(self.root, style="Panel.TFrame", padding=(16, 8))
         progress_panel.pack(fill="x", padx=28, pady=(8, 4))
-        self.progress = tk.StringVar(value="等待开始模拟")
-        ttk.Label(progress_panel, textvariable=self.progress, style="Progress.TLabel").pack(fill="x")
-        self.progress_bar = ttk.Progressbar(progress_panel, maximum=100, value=0)
-        self.progress_bar.pack(fill="x", pady=(4, 2))
+        # 下面总进度按设备分行：有几台显示几条，每台自己的已推/用时/配速
+        # + 进度条，不再共用一条互相覆盖（2.4.0，用户 2026-12-16 提出）。
+        self.progress_rows = ttk.Frame(progress_panel, style="Panel.TFrame")
+        self.progress_rows.pack(fill="x")
+        self._progress_widgets = {}
+        self._rebuild_progress_rows()
         ttk.Label(progress_panel,
                   text="电脑已推送，仅供对照手机数据；如果手机上的公里数比这里小很多，说明手机那边可能暂停了。",
                   style="PanelMuted.TLabel", wraplength=740).pack(fill="x")
@@ -613,7 +615,8 @@ class RunnerApp:
             dev = {"udid": udid, "name": "", "version": "", "process": None,
                    "task": "", "hold_active": False, "run_active": False,
                    "stopping": False, "sim_active": False,
-                   "restore_pending": False, "progress": "",
+                   "restore_pending": False, "progress": "", "progress_m": 0.0,
+                   "progress_s": 0.0, "progress_target_m": 0.0,
                    "hold_revision": 0, "index": len(self._device_order)}
             self.devices[udid] = dev
             if udid not in self._device_order:
@@ -675,6 +678,7 @@ class RunnerApp:
         n = len(self._known_udids())
         self.device_summary.set(f"已识别 {n} 台" if n else "未识别到设备，插上 iPhone 后自动出现")
         self._rebuild_device_rows()
+        self._rebuild_progress_rows()
         self.refresh_buttons()
 
     def _rebuild_device_rows(self):
@@ -895,19 +899,72 @@ class RunnerApp:
             process.stdout.close()
             self.output_queue.put(("done", process, process.wait()))
 
-    def _reset_progress(self):
-        """新一轮开始模拟时进度清零（停止/跑满后不停在最后的数值，方便对照）。"""
-        target_m = self.target_distance_m()
-        self.progress.set(format_progress(0.0, 0.0, target_m))
-        self.progress_bar.configure(value=0)
+    def _progress_label(self, udid):
+        dev = self.devices.get(udid, {})
+        name = dev.get("name") or "iPhone"
+        if dev.get("version"):
+            name += f" · iOS {dev['version']}"
+        return name
 
-    def _update_progress(self, pushed_m, elapsed_s):
-        """按 worker 的进度日志更新进度行和进度条（数据是 worker 真实推过的）。"""
+    def _rebuild_progress_rows(self):
+        """下面总进度：有几台设备显示几条；没设备时一条“等待开始模拟”。"""
+        if not hasattr(self, "progress_rows"):
+            return
+        for child in self.progress_rows.winfo_children():
+            child.destroy()
+        self._progress_widgets = {}
+        udids = self._known_udids() or [""]
+        for udid in udids:
+            dev = self.devices.get(udid, {})
+            row = ttk.Frame(self.progress_rows, style="Panel.TFrame")
+            row.pack(fill="x", pady=2)
+            if udid:
+                text = (f"{self._progress_label(udid)}："
+                        + format_progress(dev.get("progress_m", 0.0),
+                                          dev.get("progress_s", 0.0),
+                                          dev.get("progress_target_m") or self.target_distance_m())
+                        if dev.get("progress_m") else
+                        f"{self._progress_label(udid)}：等待开始模拟")
+            else:
+                text = "等待开始模拟"
+            var = tk.StringVar(value=text)
+            ttk.Label(row, textvariable=var, style="Progress.TLabel").pack(fill="x")
+            bar = ttk.Progressbar(row, maximum=100, value=0)
+            bar.pack(fill="x", pady=(2, 2))
+            target_m = dev.get("progress_target_m") or self.target_distance_m()
+            if target_m and dev.get("progress_m"):
+                bar.configure(value=min(100.0, dev["progress_m"] / target_m * 100.0))
+            self._progress_widgets[udid] = (var, bar)
+
+    def _reset_progress(self, udid=""):
+        """某台新一轮开始模拟时，只清它自己那条进度。"""
+        dev = self._device(udid) if udid else None
+        if dev is not None:
+            dev["progress_m"] = 0.0
+            dev["progress_s"] = 0.0
+            dev["progress_target_m"] = self.target_distance_m() or 0.0
+        self._update_progress(udid, 0.0, 0.0)
+
+    def _update_progress(self, udid, pushed_m, elapsed_s):
+        """按 worker 的进度日志更新对应设备那条进度（数据是真实推过的）。"""
         target_m = self.target_distance_m()
-        self.progress.set(format_progress(pushed_m, elapsed_s, target_m))
+        dev = self.devices.get(udid)
+        if dev is not None:
+            dev["progress_m"] = pushed_m
+            dev["progress_s"] = elapsed_s
+            if target_m:
+                dev["progress_target_m"] = target_m
+        widgets = self._progress_widgets.get(udid)
+        if widgets is None:
+            self._rebuild_progress_rows()
+            widgets = self._progress_widgets.get(udid)
+            if widgets is None:
+                return
+        var, bar = widgets
+        prefix = f"{self._progress_label(udid)}：" if udid else ""
+        var.set(prefix + format_progress(pushed_m, elapsed_s, target_m))
         if target_m:
-            self.progress_bar.configure(
-                value=min(100.0, pushed_m / target_m * 100.0))
+            bar.configure(value=min(100.0, pushed_m / target_m * 100.0))
 
 
     def consume_output(self):
@@ -941,7 +998,7 @@ class RunnerApp:
                     self.run_active = True
                     self._start_watchdog_at = None
                     self.status.set("模拟中")
-                    self._reset_progress()
+                    self._reset_progress(udid)
                     self.refresh_buttons()
                 elif "定位保持在" in value:
                     self.status.set(value.strip())
@@ -953,7 +1010,7 @@ class RunnerApp:
                             dev["progress"] = format_progress(
                                 parsed[0], parsed[1], self.target_distance_m())
                             self._refresh_device_rows()
-                        self._update_progress(parsed[0], parsed[1])
+                        self._update_progress(udid, parsed[0], parsed[1])
             elif kind == "done":
                 udid = self._process_udid.pop(id(source), "")
                 dev = self.devices.get(udid)
