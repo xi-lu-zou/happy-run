@@ -673,13 +673,21 @@ class RunnerApp:
                     self._device_order.remove(udid)
                     self.devices.pop(udid, None)
                 else:
-                    dev["name"] = (dev.get("name") or "iPhone") + "（已断开）"
+                    if "（已断开）" not in (dev.get("name") or ""):
+                        dev["name"] = (dev.get("name") or "iPhone") + "（已断开）"
         for i, udid in enumerate(self._known_udids()):
             self.devices[udid]["index"] = i
         n = len(self._known_udids())
         self.device_summary.set(f"已识别 {n} 台" if n else "未识别到设备，插上 iPhone 后自动出现")
-        self._rebuild_device_rows()
-        self._rebuild_progress_rows()
+        # 设备没变化就不要重建行：以前每 4 秒轮询都销毁重建设备行和
+        # 进度行，界面一直一闪一闪（2.4.2 用户反馈，2.4.3 修）。
+        signature = tuple(
+            (u, self.devices[u].get("name", ""), self.devices[u].get("version", ""))
+            for u in self._known_udids())
+        if signature != getattr(self, "_rows_signature", None):
+            self._rows_signature = signature
+            self._rebuild_device_rows()
+            self._rebuild_progress_rows()
         self.refresh_buttons()
 
     def _rebuild_device_rows(self):
@@ -738,7 +746,9 @@ class RunnerApp:
             dev = self.devices.get(udid)
             if dev is None:
                 continue
-            status_var.set(self._device_status_text(dev))
+            text = self._device_status_text(dev)
+            if status_var.get() != text:
+                status_var.set(text)
             busy = dev.get("process") is not None
             start_btn.configure(state="disabled" if (dev.get("run_active") or dev.get("stopping")
                                 or (busy and not dev.get("hold_active"))

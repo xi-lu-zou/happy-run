@@ -6,6 +6,9 @@
 
 **[下载 Windows 安装包](https://github.com/xi-lu-zou/happy-run/releases/latest/download/快乐跑步-Setup.exe)** · [版本记录](https://github.com/xi-lu-zou/happy-run/releases)
 
+## 2.4.3
+- 修界面一闪一闪：设备没变化时不再每 4 秒重建设备行/进度行。
+
 ## 2.4.2
 - 跑满的设备立刻解锁自己的「起点/轨迹」，不用等另一台跑完；选了新起点自动停掉终点保持、固定到新起点。
 
