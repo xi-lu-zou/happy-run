@@ -6,6 +6,9 @@ name: 打包快乐跑步 2.0（RealRun 定制版）
 on:
   push:
     branches: [main]
+    paths-ignore:
+    - '**.md'
+    - '.github/**'
   workflow_dispatch:
 
 permissions:
