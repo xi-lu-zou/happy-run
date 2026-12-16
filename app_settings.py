@@ -95,6 +95,12 @@ def consume_start_signal(path):
         distance = float(data["distance"])
         minutes = int(data["minutes"])
         profile = str(data["profile"])
+        # 多设备错开参数必须带回来：以前这里丢掉，正常流程（保持→开始）
+        # 多台轨迹完全重合、同时出发，自动错开没生效（2.4.4 修）。
+        lat_offset = float(data.get("lat_offset", 0.0))
+        lng_offset = float(data.get("lng_offset", 0.0))
+        speed_factor = float(data.get("speed_factor", 1.0))
+        start_delay = float(data.get("start_delay", 0.0))
     except (OSError, ValueError, TypeError, KeyError):
         try:
             target.unlink(missing_ok=True)
@@ -103,9 +109,15 @@ def consume_start_signal(path):
         return None
     age = time.time() - created
     if (not math.isfinite(age) or age < -60 or age > START_SIGNAL_TTL_S
-            or not route or not math.isfinite(speed) or speed <= 0
-            or not math.isfinite(distance) or distance <= 0 or minutes < 0
-            or not profile):
+            or not isinstance(route, str) or not route
+            or not math.isfinite(speed) or speed <= 0
+            or not math.isfinite(distance) or not 0 < distance <= 20000
+            or minutes < 0 or not profile
+            or not all(math.isfinite(v) for v in
+                       (lat_offset, lng_offset, speed_factor, start_delay))
+            or abs(lat_offset) > 0.01 or abs(lng_offset) > 0.01
+            or not 0.5 <= speed_factor <= 1.5
+            or not 0 <= start_delay <= 120):
         try:
             target.unlink(missing_ok=True)
         except OSError:
@@ -120,7 +132,9 @@ def consume_start_signal(path):
         except OSError:
             pass
     return {"route": route, "speed": speed, "distance": distance,
-            "minutes": minutes, "profile": profile}
+            "minutes": minutes, "profile": profile,
+            "lat_offset": lat_offset, "lng_offset": lng_offset,
+            "speed_factor": speed_factor, "start_delay": start_delay}
 
 
 def validate_run(speed, minutes):

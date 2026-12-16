@@ -692,6 +692,7 @@ class MapPickerDialog:
         lat, lng = self.points[0]
         self._applied_point = None
         self._apply_poll_token += 1
+        self._apply_poll_count = 0
         self._set_apply_status(
             "pending", f"正在把定位改到起点（{lat:.5f}, {lng:.5f}）…")
         try:
@@ -733,7 +734,14 @@ class MapPickerDialog:
                 "failed", (message or "修改定位失败，请重试。") +
                 "（可以调整起点再点“修改定位”，或直接点“确定”重试一次。）")
             return
-        # pending：继续等（每 0.5 秒看一次）。
+        # pending：继续等（每 0.5 秒看一次），但最多等 60 秒，
+        # 不无限转圈（worker 没回话时明确报失败）。
+        self._apply_poll_count = getattr(self, "_apply_poll_count", 0) + 1
+        if self._apply_poll_count > 120:
+            self._applied_point = None
+            self._set_apply_status(
+                "failed", "等了 60 秒定位还没改上，请检查手机连接后重试。")
+            return
         self.top.after(500, lambda: self._poll_apply_result(token))
 
     # -- 鼠标交互：点一下是选点，拖动是平移 ----------------------------------

@@ -61,7 +61,9 @@ def parse_release(release, current_version=APP_VERSION):
         name = asset.get("name") or ""
         # gh release upload 在 Windows runner 上会把中文文件名里的“快乐跑步”去掉，
         # 实际上传成的附件名是 "-Setup.exe"；接受它和正常名。
-        if not isinstance(name, str) or not name.endswith("-Setup.exe"):
+        # 只认两个确切名字：正常名和中文被截掉的 "-Setup.exe"。
+        # 以前任何 *-Setup.exe 都收，同一 Release 有两个安装包时可能装错。
+        if name not in (ASSET_NAME, "-Setup.exe"):
             continue
         candidates.append(asset)
     if not candidates:
@@ -122,6 +124,7 @@ def download_update(update, directory=None, progress=None):
     target = target_dir / f"快乐跑步-{update.version}-Setup.exe"
     fd, temporary = tempfile.mkstemp(prefix="download-", suffix=".part", dir=target_dir)
     downloaded = 0
+    deadline = time.monotonic() + 900  # 总时长上限，慢速滴流不无限挂住
     digest = hashlib.sha256()
     last_progress = 0.0
     opener = urllib.request.build_opener(ReleaseRedirects())
@@ -131,6 +134,8 @@ def download_update(update, directory=None, progress=None):
             with opener.open(request, timeout=30) as response:
                 validate_download_url(response.geturl())
                 while chunk := response.read(256 * 1024):
+                    if time.monotonic() > deadline:
+                        raise UpdateError("安装包下载超时，请检查网络后重试。")
                     downloaded += len(chunk)
                     if downloaded > update.size:
                         raise UpdateError("下载内容超过安装包声明的大小。")

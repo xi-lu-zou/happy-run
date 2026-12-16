@@ -16,7 +16,9 @@ import hashlib
 import json
 import os
 import platform
+import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 import ed25519_pure
@@ -56,7 +58,8 @@ def machine_code():
 
 def parse_machine_code(text):
     """机器码文本 -> 8 字节哈希；格式不对返回 None。"""
-    cleaned = "".join(ch for ch in str(text or "") if ch.isalnum()).upper()
+    text = unicodedata.normalize("NFKC", str(text or ""))
+    cleaned = "".join(ch for ch in text if ch.isascii() and ch.isalnum()).upper()
     if len(cleaned) != 16:
         return None
     try:
@@ -67,7 +70,9 @@ def parse_machine_code(text):
 
 def decode_code(text):
     """激活码文本 -> (payload, signature)；格式不对返回 None。"""
-    cleaned = "".join(ch for ch in str(text or "") if ch.isalnum()).upper()
+    # NFKC：全角字母数字（ＨＲ、ＡＢ）也能粘贴激活。
+    text = unicodedata.normalize("NFKC", str(text or ""))
+    cleaned = "".join(ch for ch in text if ch.isascii() and ch.isalnum()).upper()
     if cleaned.startswith("HR"):
         cleaned = cleaned[2:]
     if not cleaned:
@@ -138,9 +143,15 @@ def save_activation(code):
     path = _activation_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"code": str(code).strip(),
-                                    "saved_at": int(time.time())}),
-                        encoding="utf-8")
+        fd, temporary = tempfile.mkstemp(prefix="activation-", suffix=".tmp",
+                                         dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps({"code": str(code).strip(),
+                                         "saved_at": int(time.time())}))
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
     except OSError as error:
         return False, f"激活码是对的，但保存失败：{error}"
     return True, info

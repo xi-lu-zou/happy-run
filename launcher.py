@@ -244,6 +244,9 @@ class RunnerApp:
         # 保持定位的最新结果（地图里的“修改定位”轮询它）：
         # ("idle"|"pending"|"ok"|"failed", 附带信息)。
         self._hold_apply_state = ("idle", "")
+        # 正在等“起点坐标已设置”的设备集合：全部回话才算 ok，
+        # 一台成功不能替另一台报成功（2.4.4）。
+        self._hold_pending = set()
         # 手画轨迹（None 表示没画，用校园路线）：{"file", "label", "distance_m"}。
         self.custom_route = None
         # 上次用过的起点（lat, lng），地图下次打开时居中到这里。
@@ -822,6 +825,7 @@ class RunnerApp:
 
     def restore_device(self, udid):
         dev = self._device(udid)
+        dev["pending_hold"] = None  # 恢复优先，别在恢复后又自动固定到新起点
         if dev.get("process") is not None:
             dev["restore_pending"] = True
             self.stop_device(udid)
@@ -833,7 +837,7 @@ class RunnerApp:
         """单台开始：已保持定位就写它自己的开始信号；否则直接开跑。"""
         params = self._validated_run_params()
         if params is None:
-            return
+            return False
         run, pace, minutes, profile, target_m = params
         dev = self._device(udid)
         dev["finished"] = False
@@ -847,7 +851,7 @@ class RunnerApp:
             if not ok:
                 messagebox.showerror("不符合健悦校园规则",
                                      f"[{dev['name'] or udid}] {message}")
-                return
+                return False
         if dev.get("hold_active") and dev.get("process") is not None:
             from app_settings import write_start_signal
             _hold, signal_file, _stop = device_files(udid)
@@ -858,9 +862,13 @@ class RunnerApp:
             if write_start_signal(signal_file, payload):
                 self.write_log(f"[{dev['name'] or udid}] 开始信号已发送。")
                 dev["start_watchdog_at"] = time.monotonic()
-            else:
-                self.write_log(f"[{dev['name'] or udid}] 开始信号写入失败，请停止后重试。")
-            return
+                return True
+            self.write_log(f"[{dev['name'] or udid}] 开始信号写入失败，请停止后重试。")
+            return False
+        if dev.get("process") is not None:
+            self.write_log(f"[{dev['name'] or udid}] 正忙（{dev.get('task') or '任务'}中），这次没开始。")
+            return False
+        self._reset_progress(udid)
         self.write_log(f"[{dev['name'] or udid}] 开始模拟：目标 {target_m / 1000:.2f} 公里 / {pace:.2f} 分/公里")
         if self.execute_device(udid, ("--run", "--route", run["file"],
                                       "--speed", str(pace_to_speed(pace)),
@@ -873,6 +881,8 @@ class RunnerApp:
             dev["sim_active"] = True
             dev["run_active"] = True
             self.refresh_buttons()
+            return True
+        return False
 
     def _validated_run_params(self):
         target_m = self.target_distance_m()
@@ -1008,9 +1018,31 @@ class RunnerApp:
                 kind, source, value = self.output_queue.get_nowait()
             except queue.Empty:
                 break
+            try:
+                self._consume_one(kind, source, value)
+            except Exception as error:  # noqa: BLE001 - 一条坏消息不能停掉整个界面刷新
+                try:
+                    self.write_log(f"界面处理消息出错（已跳过）：{error}")
+                except Exception:
+                    pass
+        # 开始信号看门狗（每台独立）：5 秒没确认就警告。
+        for udid, dev in list(self.devices.items()):
+            watchdog = dev.get("start_watchdog_at")
+            if (watchdog is not None and time.monotonic() - watchdog > 5
+                    and not dev.get("run_active")
+                    and dev.get("process") is not None
+                    and not dev.get("stopping")):
+                dev["start_watchdog_at"] = None
+                self.write_log(f"[{dev.get('name') or udid}] 开始信号 5 秒没确认："
+                               "worker 没转入路线播放，请停止后重试。")
+                self.status.set("开始信号未确认，请停止后重试")
+        if not self.closing:
+            self.root.after(100, self.consume_output)
+
+    def _consume_one(self, kind, source, value):
             if kind == "devices":
                 self._on_devices_found(value)
-                continue
+                return
             if kind == "line":
                 udid = self._process_udid.get(id(source), "")
                 dev = self.devices.get(udid, {})
@@ -1020,8 +1052,11 @@ class RunnerApp:
                     self.status.set("正在设置起点坐标…")
                 elif "起点坐标已设置" in value:
                     self.status.set("定位已固定在起点")
-                    self._hold_apply_state = ("ok", value.strip())
+                    self._hold_pending.discard(udid)
+                    if not self._hold_pending:
+                        self._hold_apply_state = ("ok", value.strip())
                 elif "设置起点坐标失败" in value and "已重试" in value:
+                    self._hold_pending.discard(udid)
                     self._hold_apply_state = ("failed", value.strip())
                 elif value.strip().startswith("错误：") and self._hold_apply_state[0] == "pending":
                     self._hold_apply_state = ("failed", value.strip())
@@ -1118,18 +1153,6 @@ class RunnerApp:
                 self.update_button.configure(text=f"下载 {value}%")
             elif kind == "update_ready":
                 self.finish_update(value)
-        # 开始信号看门狗（每台独立）：5 秒没确认就警告。
-        for udid, dev in list(self.devices.items()):
-            watchdog = dev.get("start_watchdog_at")
-            if (watchdog is not None and time.monotonic() - watchdog > 5
-                    and not dev.get("run_active")
-                    and dev.get("process") is not None
-                    and not dev.get("stopping")):
-                dev["start_watchdog_at"] = None
-                self.write_log(f"[{dev.get('name') or udid}] 开始信号 5 秒没确认："
-                               "worker 没转入路线播放，请停止后重试。")
-                self.status.set("开始信号未确认，请停止后重试")
-        self.root.after(100, self.consume_output)
 
     def restore_location(self):
         """全部恢复真实定位：每台单独走 restore_device。"""
@@ -1235,9 +1258,13 @@ class RunnerApp:
             if hold_started:
                 # 地图里已经点过“修改定位”，保持定位正在跑：不再重复启动。
                 self.write_log("轨迹已确认，保持定位继续跑。")
+                self._set_fixed_start((lat, lng))
+            elif self.start_hold(lat, lng):
+                self._set_fixed_start((lat, lng))
             else:
-                self.start_hold(lat, lng)
-            self._set_fixed_start((lat, lng))
+                self._set_fixed_start(None)
+                messagebox.showerror("选起点失败", "定位没能固定在起点，请看日志，"
+                                                    "确认手机连着再重试。先别扫脸。")
         except Exception as error:  # noqa: BLE001 - 确定后的任何失败都要报出来
             self.write_log(f"选起点失败：{error}")
             messagebox.showerror("选起点失败",
@@ -1305,9 +1332,16 @@ class RunnerApp:
         """蓝点不对：关掉对话框，先停掉保持定位，等它退出后重新打开地图选起点。
         （保持定位还在跑时 choose_start 会直接返回，所以必须先停掉它。）"""
         dialog.destroy()
-        if self.active_process():
+        hold_udids = [u for u, d in self.devices.items()
+                      if d.get("hold_active") and d.get("process") is not None]
+        if hold_udids:
+            # 只停保持定位的设备，正在跑的另一台不受影响。
             self._reselect_pending = True
-            self.stop_run()
+            for udid in hold_udids:
+                self.stop_device(udid)
+        elif self._any_run_active():
+            messagebox.showinfo("核对定位", "有设备正在跑，等它跑完再重新选公共起点；"
+                                            "单台重选可用设备行里的“起点/轨迹”。")
         else:
             self.choose_start()
 
@@ -1325,12 +1359,14 @@ class RunnerApp:
         except OSError as error:
             return False, f"写定点文件失败：{error}"
         if dev.get("hold_active") and dev.get("process") is not None:
+            self._hold_pending.add(udid)
             self.write_log(f"[{dev['name'] or udid}] 起点已更新，正在应用…")
         elif dev.get("process") is not None:
             if dev.get("finished"):
                 # 已跑满、进程在保持终点：先停它，退出后自动固定到新起点，
                 # 另一台还在跑也不受影响。
                 dev["pending_hold"] = (lat, lng)
+                self._hold_pending.add(udid)
                 dev["start"] = (lat, lng)
                 self.write_log(f"[{dev['name'] or udid}] 已跑满，正在切换到新起点…")
                 self.stop_device(udid)
@@ -1351,6 +1387,7 @@ class RunnerApp:
                 return False, "保持定位启动失败，请看日志。"
             dev["hold_active"] = True
             dev["sim_active"] = True
+            self._hold_pending.add(udid)
         dev["start"] = (lat, lng)
         self._sim_active = True
         self.refresh_buttons()
@@ -1417,6 +1454,9 @@ class RunnerApp:
                 ok, message = self.apply_hold_point_device(udid, lat, lng)
                 if not ok:
                     self.write_log(f"[{dev['name'] or udid}] 保持定位启动失败：{message}")
+                    messagebox.showerror("选起点失败",
+                                         f"[{dev['name'] or udid}] 定位没能固定在起点：{message}"
+                                         "\n轨迹已保存，确认手机连着再点一次“起点/轨迹”。先别扫脸。")
             self._refresh_device_rows()
             self.refresh_buttons()
         except Exception as error:  # noqa: BLE001
@@ -1431,12 +1471,16 @@ class RunnerApp:
         udids = self._known_udids() or [""]
         self._hold_apply_state = ("pending", "正在设置起点坐标…")
         started = 0
+        skipped = 0
+        errors = []
         for udid in udids:
             dev = self._device(udid)
             if dev.get("route"):
                 # 单独选了起点/轨迹的设备不跟公共起点走，保持它自己的。
+                # 跳过的不计入 started：全跳过时没人会回“已设置”，
+                # 地图会无限等（2.4.4 修）。
                 self.write_log(f"[{dev['name'] or udid}] 已单独选起点，公共起点不覆盖它。")
-                started += 1
+                skipped += 1
                 continue
             lat_off, lng_off, _sf, _delay = device_offset(dev["index"], udid)
             hold_file, signal_file, _stop = device_files(udid)
@@ -1446,9 +1490,11 @@ class RunnerApp:
                                         "latitude": lat + lat_off,
                                         "longitude": lng + lng_off})
             except OSError as error:
-                return False, f"写定点文件失败：{error}"
+                errors.append(f"[{dev['name'] or udid}] 写定点文件失败：{error}")
+                continue
             if dev.get("hold_active") and dev.get("process") is not None:
                 self.write_log(f"[{dev['name'] or udid}] 起点已更新，正在应用…")
+                self._hold_pending.add(udid)
                 started += 1
             elif dev.get("process") is not None:
                 self.write_log(f"[{dev['name'] or udid}] 有任务正在运行，跳过保持定位。")
@@ -1463,12 +1509,22 @@ class RunnerApp:
                         name="保持起点定位"):
                     dev["hold_active"] = True
                     dev["sim_active"] = True
+                    self._hold_pending.add(udid)
                     started += 1
                 else:
-                    self.write_log(f"[{dev['name'] or udid}] 保持定位启动失败，请看日志。")
+                    errors.append(f"[{dev['name'] or udid}] 保持定位启动失败")
+        if errors:
+            for line in errors:
+                self.write_log(line)
+            if not started:
+                self._hold_apply_state = ("failed", "；".join(errors))
+                return False, "；".join(errors)
         if not started:
-            self._hold_apply_state = ("failed", "保持定位启动失败，请看日志。")
-            return False, "保持定位启动失败，请看日志。"
+            # 全是单独选过起点的设备：公共起点不覆盖它们，这就算完成，
+            # 直接报 ok，地图不用等。
+            self._hold_apply_state = ("ok", "已单独选起点的设备保持自己的起点。")
+            self._last_start = (lat, lng)
+            return True, "已单独选起点的设备保持自己的起点。"
         self._last_start = (lat, lng)
         self._sim_active = True
         self.hold_active = True
@@ -1483,10 +1539,11 @@ class RunnerApp:
             pass
 
     def start_hold(self, lat, lng):
-        """把手机定位固定在起点上（健悦校园流程第 2 步）。"""
+        """把手机定位固定在起点上（健悦校园流程第 2 步）。返回是否启动成功。"""
         ok, message = self.apply_hold_point(lat, lng)
         if not ok:
             self.write_log(f"保持定位启动失败：{message}")
+        return ok
 
 
     def start_run(self):
@@ -1494,9 +1551,8 @@ class RunnerApp:
         if self._validated_run_params() is None:
             return
         udids = self._known_udids() or [""]
-        for udid in udids:
-            self.start_device(udid)
-        self.status.set("模拟中")
+        started = [u for u in udids if self.start_device(u)]
+        self.status.set("模拟中" if started else "没有设备开始，请看日志")
 
 
     def begin_run_worker(self):
@@ -1662,7 +1718,12 @@ def show_activation_gate(root):
         result["ok"] = True
         root.destroy()
 
+    updating = {"busy": False}
+
     def do_update():
+        if updating["busy"]:
+            return
+        updating["busy"] = True
         message.set("正在检查更新…")
 
         def check():
@@ -1670,11 +1731,19 @@ def show_activation_gate(root):
                 from app_update import latest_update
                 update = latest_update()
             except Exception as error:  # noqa: BLE001 - 界面提示即可
-                root.after(0, lambda: message.set(f"检查更新失败：{error}"))
+                updating["busy"] = False
+                try:
+                    root.after(0, lambda: message.set(f"检查更新失败：{error}"))
+                except tk.TclError:
+                    pass
                 return
             if update is None:
-                root.after(0, lambda: message.set(
-                    f"当前 v{APP_VERSION}，没有更新的正式版本。"))
+                updating["busy"] = False
+                try:
+                    root.after(0, lambda: message.set(
+                        f"当前 v{APP_VERSION}，没有更新的正式版本。"))
+                except tk.TclError:
+                    pass
                 return
 
             def offer():
@@ -1682,6 +1751,7 @@ def show_activation_gate(root):
                         "发现新版本",
                         f"发现 v{update.version}（{update.size / 1024 / 1024:.1f} MB）。"
                         "\n是否下载安装包？下载后将验证 SHA256。"):
+                    updating["busy"] = False
                     message.set("已取消更新。")
                     return
                 message.set("正在下载更新…")
@@ -1692,7 +1762,11 @@ def show_activation_gate(root):
                     from app_update import download_update
                     path = download_update(update)
                 except Exception as error:  # noqa: BLE001
-                    root.after(0, lambda: message.set(f"下载更新失败：{error}"))
+                    updating["busy"] = False
+                    try:
+                        root.after(0, lambda: message.set(f"下载更新失败：{error}"))
+                    except tk.TclError:
+                        pass
                     return
 
                 def finish():
@@ -1710,9 +1784,16 @@ def show_activation_gate(root):
                             return
                         root.destroy()
 
-                root.after(0, finish)
+                updating["busy"] = False
+                try:
+                    root.after(0, finish)
+                except tk.TclError:
+                    pass
 
-            root.after(0, offer)
+            try:
+                root.after(0, offer)
+            except tk.TclError:
+                updating["busy"] = False
 
         threading.Thread(target=check, daemon=True).start()
 
