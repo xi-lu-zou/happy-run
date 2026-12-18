@@ -1,4 +1,4 @@
-"""悦跑圈模式（2.4.5）测试：加密推点 + 平滑抖动，默认关时与旧版一致。"""
+"""悦跑圈模式（2.4.6）测试：5 秒推一个点、无抖动，默认关时与旧版一致。"""
 import asyncio
 import math
 import tempfile
@@ -7,12 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from app_settings import consume_start_signal, load_settings, save_settings, write_start_signal
-from ios_session import (
-    _LoggingLocationProxy,
-    _apply_joyrun_jitter,
-    _apply_wander,
-    _joyrun_offset_m,
-)
+from ios_session import _LoggingLocationProxy, _apply_wander
 from run import DT, JOYRUN_DT, build_pace_model, follow_route, run1
 from telemetry import distance_metres
 from util.route import FixedRoute
@@ -37,7 +32,7 @@ class FakeClock:
 
 
 class JoyrunIntervalTests(unittest.IsolatedAsyncioTestCase):
-    async def _count_points(self, dt, target=26.0, speed=2.6):
+    async def _count_points(self, dt, target=130.0, speed=2.6):
         clock = FakeClock()
         provider = Mock()
         provider.set = AsyncMock()
@@ -45,23 +40,25 @@ class JoyrunIntervalTests(unittest.IsolatedAsyncioTestCase):
             speed, dt=dt,
             variation={"profile": "constant", "targetDistance": target})
         route = straight_route()
-        for _ in range(20):
+        for _ in range(200):
             if model.reached_target():
                 break
             await run1(provider, route, model, dt=dt,
                        clock=clock, sleep=clock.sleep)
         return provider.set.await_count, model
 
-    async def test_joyrun_dt_is_five_times_denser(self):
+    async def test_joyrun_dt_is_five_seconds_and_sparser(self):
         self.assertEqual(DT, 1.0)
-        self.assertEqual(JOYRUN_DT, 0.2)
+        self.assertEqual(JOYRUN_DT, 5.0)
         normal_count, normal_model = await self._count_points(DT)
         joyrun_count, joyrun_model = await self._count_points(JOYRUN_DT)
-        # 同样里程同样配速：悦跑圈模式点数约 5 倍，里程/用时不变。
-        self.assertGreater(joyrun_count, normal_count * 4)
-        self.assertAlmostEqual(normal_model.distance, 26.0, delta=0.01)
-        self.assertAlmostEqual(joyrun_model.distance, 26.0, delta=0.01)
-        self.assertAlmostEqual(normal_model.elapsed, joyrun_model.elapsed, delta=1.0)
+        # 同样里程同样配速：悦跑圈模式点数约 1/5，里程/用时不变。
+        self.assertLess(joyrun_count, normal_count / 3)
+        self.assertGreater(joyrun_count, 5)
+        self.assertAlmostEqual(normal_model.distance, 130.0, delta=0.01)
+        self.assertAlmostEqual(joyrun_model.distance, 130.0, delta=0.01)
+        self.assertAlmostEqual(normal_model.elapsed, joyrun_model.elapsed,
+                               delta=JOYRUN_DT)
 
     async def test_follow_route_uses_joyrun_dt_only_when_enabled(self):
         for variation, expected_dt in (
@@ -79,32 +76,8 @@ class JoyrunIntervalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(build_mock.call_args.args[1], expected_dt)
 
 
-class JoyrunJitterTests(unittest.TestCase):
-    def test_offset_amplitude_within_3m(self):
-        worst = 0.0
-        for i in range(0, 200000):
-            along, lateral = _joyrun_offset_m(i / 10.0)
-            worst = max(worst, math.hypot(along, lateral))
-        self.assertLessEqual(worst, 3.0)
-        self.assertGreater(worst, 2.0)  # 确实有 ±2~3 米量级的抖动
-
-    def test_offset_changes_smoothly_between_dense_points(self):
-        # 0.2 秒推一个点、约 0.52 米一步：相邻偏移变化必须很小，不跳变。
-        previous = _joyrun_offset_m(0.0)
-        for i in range(1, 20000):
-            current = _joyrun_offset_m(i * 0.52)
-            change = math.hypot(current[0] - previous[0],
-                                current[1] - previous[1])
-            self.assertLess(change, 0.3)
-            previous = current
-
-    def test_first_point_has_no_jitter(self):
-        lat, lng = _apply_joyrun_jitter(29.42275, 106.31581, 0.0, None)
-        self.assertEqual((lat, lng), (29.42275, 106.31581))
-
-
 class JoyrunProxyTests(unittest.IsolatedAsyncioTestCase):
-    async def _run_proxy(self, joyrun, points=200, step_m=0.52):
+    async def _run_proxy(self, joyrun, points=50, step_m=13.0):
         sent = []
         provider = Mock()
 
@@ -120,14 +93,12 @@ class JoyrunProxyTests(unittest.IsolatedAsyncioTestCase):
             await proxy.set(lat, 106.31581)
         return proxy, raw, sent
 
-    async def test_joyrun_jitter_does_not_change_pushed_distance(self):
+    async def test_joyrun_sends_raw_coordinates_no_jitter(self):
         proxy, raw, sent = await self._run_proxy(joyrun=True)
         expected = sum(distance_metres(a, b) for a, b in zip(raw, raw[1:]))
         self.assertAlmostEqual(proxy.pushed_distance_m, expected, places=6)
-        # 发给手机的点确实被抖动过（偏离原始直线 1 米以上出现过）。
-        deviations = [distance_metres(r, s) for r, s in zip(raw, sent)]
-        self.assertGreater(max(deviations), 1.0)
-        self.assertLessEqual(max(deviations), 3.0)
+        # 发给手机的点与原始坐标逐点完全一致：无抖动、无摆动。
+        self.assertEqual(sent, raw)
 
     async def test_off_mode_matches_legacy_wander_exactly(self):
         proxy, raw, sent = await self._run_proxy(joyrun=False)

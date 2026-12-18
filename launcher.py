@@ -404,7 +404,7 @@ class RunnerApp:
                                      command=self.save_preferences)
         joyrun_box.grid(row=4, column=1, sticky="w", pady=7)
         self.controls.append((joyrun_box, "normal"))
-        ttk.Label(panel, text="关=健悦校园模式；开=0.2 秒推点+微抖动，测悦跑圈采点", style="Panel.TLabel").grid(row=4, column=2, sticky="w", padx=(12, 0), pady=7)
+        ttk.Label(panel, text="关=健悦校园模式；开=5 秒推点，测悦跑圈采点", style="Panel.TLabel").grid(row=4, column=2, sticky="w", padx=(12, 0), pady=7)
         self.run_info = tk.StringVar(value="")
         ttk.Label(panel, textvariable=self.run_info, style="Panel.TLabel").grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Label(panel, text="已固定起点", style="Panel.TLabel").grid(row=6, column=0, sticky="w", padx=(0, 16), pady=7)

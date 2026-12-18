@@ -150,7 +150,7 @@ def build_parser():
                         help="本次目标里程（米），0 表示用 config.yaml 里的 targetDistance")
     parser.add_argument("--profile", default=None)
     parser.add_argument("--joyrun-mode", action="store_true",
-                        help="悦跑圈模式：0.2 秒推一个点并加平滑抖动（默认关，健悦模式）")
+                        help="悦跑圈模式：5 秒推一个点、无抖动（默认关，健悦模式）")
     parser.add_argument("--udid", default="",
                         help="指定设备 UDID（多设备版每台一个 worker）")
     parser.add_argument("--lat-offset", type=float, default=0.0,

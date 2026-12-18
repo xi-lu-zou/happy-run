@@ -19,10 +19,11 @@ from util.route import FixedRoute
 
 
 DT = 1.0  # 定位推送间隔（秒）：与真 GPS 的 1 秒一个点一致，排查小程序计时冻结（2026-12-13 测试版，待真机验证）
-# 悦跑圈模式（2.4.5 测试）：悦跑圈对 1 秒一个点的模拟定位采点稀疏
-# （推 1.23km 只记 0.59km，卡住后跳点），开启后加密到 0.2 秒一个点
-# 沿路线插值推送。默认关，健悦校园模式行为完全不变。
-JOYRUN_DT = 0.2
+# 悦跑圈模式（2.4.6 测试）：1 秒一个点时悦跑圈只记约一半；2.4.5 加密到
+# 0.2 秒小步+抖动真机更差（推 0.58km 只记 0.11km），小步疑被它过滤。
+# 改反方向：开启后每 5 秒推一个点（6:30 配速单步约 13 米）沿路线插值，
+# 坐标不加任何抖动/摆动，单变量验证。默认关，健悦模式行为完全不变。
+JOYRUN_DT = 5.0
 
 # 配速波动档位，数值均来自公开研究：
 # * Valencia 马拉松 2014-2023（146,108 名跑者）5 km 分段速度 CV：
@@ -376,7 +377,7 @@ async def follow_route(loc_sim, loc, speed, duration_seconds=None, variation=Non
     if len(loc) < 2:
         raise ValueError("路线至少需要两个坐标点。")
     random.seed(time.time())
-    # 悦跑圈模式：推送间隔加密到 JOYRUN_DT；关时就是原来的 DT。
+    # 悦跑圈模式：推送间隔放宽到 JOYRUN_DT；关时就是原来的 DT。
     dt = JOYRUN_DT if (variation or {}).get("joyrunMode") else DT
     model = build_pace_model(speed, dt, duration_seconds, variation)
     loc_sim = TrackingLocation(loc_sim)
