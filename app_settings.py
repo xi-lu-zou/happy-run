@@ -16,6 +16,7 @@ DEFAULTS = {
     "speed": "2.3119",  # 7.21 分/公里（12-11 第 1 次的配速）。
     "minutes": "0",  # 0 表示仅按目标里程停止（健悦校园按里程计分）。
     "profile": "recreational",
+    "joyrun_mode": "0",  # 悦跑圈模式开关（2.4.5）：1 开（0.2 秒推点+抖动），0 关=健悦模式。
     "serial": "",
     "avd": "",
     "sdk": "",
@@ -97,6 +98,7 @@ def consume_start_signal(path):
         profile = str(data["profile"])
         # 多设备错开参数必须带回来：以前这里丢掉，正常流程（保持→开始）
         # 多台轨迹完全重合、同时出发，自动错开没生效（2.4.4 修）。
+        joyrun_mode = bool(data.get("joyrun_mode", False))
         lat_offset = float(data.get("lat_offset", 0.0))
         lng_offset = float(data.get("lng_offset", 0.0))
         speed_factor = float(data.get("speed_factor", 1.0))
@@ -133,6 +135,7 @@ def consume_start_signal(path):
             pass
     return {"route": route, "speed": speed, "distance": distance,
             "minutes": minutes, "profile": profile,
+            "joyrun_mode": joyrun_mode,
             "lat_offset": lat_offset, "lng_offset": lng_offset,
             "speed_factor": speed_factor, "start_delay": start_delay}
 
@@ -197,6 +200,8 @@ def load_settings(path=None):
         result["route"] = DEFAULTS["route"]
     if result["profile"] not in ("constant", "steady", "recreational", "variable"):
         result["profile"] = DEFAULTS["profile"]
+    if result["joyrun_mode"] not in ("0", "1"):
+        result["joyrun_mode"] = DEFAULTS["joyrun_mode"]
     if result["android_gpu"] not in ("auto", "host", "swiftshader"):
         result["android_gpu"] = DEFAULTS["android_gpu"]
     return result

@@ -302,7 +302,8 @@ async def run_ios(loc, speed, duration_seconds=None, variation=None,
                 offset = elapsed_offset + (
                     0.0 if attempt == 1 else loop.time() - run_started)
                 proxy = _LoggingLocationProxy(
-                    loc_sim, distance_offset=pushed_total, elapsed_offset=offset)
+                    loc_sim, distance_offset=pushed_total, elapsed_offset=offset,
+                    joyrun=bool((variation or {}).get("joyrunMode")))
                 if attempt == 1:
                     print("开始推送路线定位…", flush=True)
                 else:
@@ -401,6 +402,38 @@ def _apply_wander(latitude, longitude, distance_m, heading):
     # 横向单位向量（米制）= (-hy, hx)；再换算回经纬度。
     ox = -heading[1] * lateral
     oy = heading[0] * lateral
+    return (latitude + oy / 111320.0,
+            longitude + ox / (111320.0 * math.cos(math.radians(latitude))))
+
+
+# 悦跑圈模式抖动（2.4.5 测试）：横向+纵向两组正弦叠加，合成偏移
+# 最大约 2.7 米、随已跑距离平滑变化（0.2 秒推一个点，相邻点偏移
+# 变化 <0.3 米，不跳变），像真 GPS 的自然漂移。只改发给手机的坐标，
+# 已推里程/进度仍按未抖动的原始坐标算，不受影响。
+JOYRUN_LAT_A1_M, JOYRUN_LAT_L1_M = 1.7, 41.0
+JOYRUN_LAT_A2_M, JOYRUN_LAT_L2_M, JOYRUN_LAT_PHASE = 0.6, 17.0, 0.9
+JOYRUN_ALONG_A1_M, JOYRUN_ALONG_L1_M = 1.1, 53.0
+JOYRUN_ALONG_A2_M, JOYRUN_ALONG_L2_M, JOYRUN_ALONG_PHASE = 0.4, 23.0, 2.1
+
+
+def _joyrun_offset_m(distance_m):
+    """悦跑圈模式偏移（纵向, 横向）米，按已跑距离取相位，平滑可复现。"""
+    lateral = (JOYRUN_LAT_A1_M * math.sin(2 * math.pi * distance_m / JOYRUN_LAT_L1_M)
+               + JOYRUN_LAT_A2_M * math.sin(2 * math.pi * distance_m / JOYRUN_LAT_L2_M
+                                            + JOYRUN_LAT_PHASE))
+    along = (JOYRUN_ALONG_A1_M * math.sin(2 * math.pi * distance_m / JOYRUN_ALONG_L1_M
+                                          + JOYRUN_ALONG_PHASE)
+             + JOYRUN_ALONG_A2_M * math.sin(2 * math.pi * distance_m / JOYRUN_ALONG_L2_M))
+    return along, lateral
+
+
+def _apply_joyrun_jitter(latitude, longitude, distance_m, heading):
+    """把悦跑圈模式抖动加到坐标上。heading 为 None（第一个点）时不抖。"""
+    if heading is None:
+        return latitude, longitude
+    along, lateral = _joyrun_offset_m(distance_m)
+    ox = heading[0] * along - heading[1] * lateral
+    oy = heading[1] * along + heading[0] * lateral
     return (latitude + oy / 111320.0,
             longitude + ox / (111320.0 * math.cos(math.radians(latitude))))
 
@@ -516,6 +549,8 @@ def _run_params_from_payload(payload, fallback):
                                       payload.get("profile", fallback.get("profile")))
     if distance:
         variation["targetDistance"] = distance
+    if payload.get("joyrun_mode", fallback.get("joyrun_mode")):
+        variation["joyrunMode"] = True
     duration = minutes * 60 if minutes > 0 else None
     return loc, speed, duration, variation
 
@@ -620,7 +655,8 @@ async def hold_and_run_ios(point_file, start_signal_file, fallback=None, udid=No
                 if start_delay > 0:
                     print(f"错开出发：等待 {start_delay:.0f} 秒后开始推送…", flush=True)
                     await interruptible_sleep(start_delay)
-                proxy = _LoggingLocationProxy(location)
+                proxy = _LoggingLocationProxy(
+                    location, joyrun=bool(var.get("joyrunMode")))
                 # 从这里开始计时：断点续跑的剩余时长按播放时间算。
                 run_started = asyncio.get_running_loop().time()
                 try:
@@ -794,7 +830,10 @@ class _LoggingLocationProxy:
     SLOW_STREAK_N = 5
 
     def __init__(self, provider, timeout_s=15, attempts=2, distance_offset=0.0,
-                 elapsed_offset=0.0):
+                 elapsed_offset=0.0, joyrun=False):
+        # 悦跑圈模式：发给手机的坐标加 ±2~3 米平滑抖动；关时走原来的
+        # 横向摆动，行为与旧版一致。
+        self._joyrun = bool(joyrun)
         self._provider = provider
         self._timeout_s = timeout_s
         self._attempts = attempts
@@ -827,8 +866,12 @@ class _LoggingLocationProxy:
                 self._last_point, (latitude, longitude))
         heading = self._heading_to(latitude, longitude)
         self._last_point = (latitude, longitude)
-        w_lat, w_lng = _apply_wander(latitude, longitude,
-                                     self.pushed_distance_m, heading)
+        if self._joyrun:
+            w_lat, w_lng = _apply_joyrun_jitter(latitude, longitude,
+                                                self.pushed_distance_m, heading)
+        else:
+            w_lat, w_lng = _apply_wander(latitude, longitude,
+                                         self.pushed_distance_m, heading)
         started = loop.time()
         last_error = None
         for attempt in range(1, self._attempts + 1):
@@ -851,10 +894,11 @@ class _LoggingLocationProxy:
                     "拔插一次数据线再试。") from error
         self._last_sent = (w_lat, w_lng)
         self._note_latency(loop.time() - started)
-        if self._count == 1 or self._count % self.LOG_EVERY_N == 0:
+        log_every = 50 if self._joyrun else self.LOG_EVERY_N
+        if self._count == 1 or self._count % log_every == 0:
             print(f"正在推送第 {self._count} 个定位点"
                   f"（{w_lat:.5f}, {w_lng:.5f}）", flush=True)
-        if self._count % self.LOG_EVERY_N == 0:
+        if self._count % log_every == 0:
             # 实时进度（主界面解析这行更新进度显示）：已推米数和已用秒数
             # 都是 worker 真实推过的数据，不是猜的。5Hz 推点，每 10 个点
             # 正好每 2 秒一行。

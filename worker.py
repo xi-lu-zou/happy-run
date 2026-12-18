@@ -59,6 +59,8 @@ def run_main(args):
     # 快乐跑步：按本次的目标里程跑（米）。不传则用 config.yaml 里的 targetDistance。
     if getattr(args, "distance", 0):
         variation["targetDistance"] = float(args.distance)
+    if getattr(args, "joyrun_mode", False):
+        variation["joyrunMode"] = True
     duration = args.minutes * 60 if args.minutes > 0 else None
     if args.start_delay > 0:
         time.sleep(args.start_delay)
@@ -147,6 +149,8 @@ def build_parser():
     parser.add_argument("--distance", type=float, default=0,
                         help="本次目标里程（米），0 表示用 config.yaml 里的 targetDistance")
     parser.add_argument("--profile", default=None)
+    parser.add_argument("--joyrun-mode", action="store_true",
+                        help="悦跑圈模式：0.2 秒推一个点并加平滑抖动（默认关，健悦模式）")
     parser.add_argument("--udid", default="",
                         help="指定设备 UDID（多设备版每台一个 worker）")
     parser.add_argument("--lat-offset", type=float, default=0.0,
@@ -210,7 +214,8 @@ def main():
                         "lat_offset": args.lat_offset,
                         "lng_offset": args.lng_offset,
                         "speed_factor": args.speed_factor,
-                        "start_delay": args.start_delay}
+                        "start_delay": args.start_delay,
+                        "joyrun_mode": bool(args.joyrun_mode)}
             run_async(hold_and_run_ios(args.hold_point, args.start_signal,
                                        fallback, udid=args.udid or None))
         elif args.hold_point:

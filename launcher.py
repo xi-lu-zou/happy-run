@@ -398,11 +398,18 @@ class RunnerApp:
         profile_box.grid(row=3, column=1, sticky="ew", pady=7)
         self.controls.append((profile_box, "readonly"))
         ttk.Label(panel, text="模拟真人速度起伏", style="Panel.TLabel").grid(row=3, column=2, sticky="w", padx=(12, 0), pady=7)
+        ttk.Label(panel, text="悦跑圈模式", style="Panel.TLabel").grid(row=4, column=0, sticky="w", padx=(0, 16), pady=7)
+        self.joyrun_mode = tk.BooleanVar(value=self.settings.get("joyrun_mode") == "1")
+        joyrun_box = ttk.Checkbutton(panel, text="开启（测试）", variable=self.joyrun_mode,
+                                     command=self.save_preferences)
+        joyrun_box.grid(row=4, column=1, sticky="w", pady=7)
+        self.controls.append((joyrun_box, "normal"))
+        ttk.Label(panel, text="关=健悦校园模式；开=0.2 秒推点+微抖动，测悦跑圈采点", style="Panel.TLabel").grid(row=4, column=2, sticky="w", padx=(12, 0), pady=7)
         self.run_info = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.run_info, style="Panel.TLabel").grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        ttk.Label(panel, text="已固定起点", style="Panel.TLabel").grid(row=5, column=0, sticky="w", padx=(0, 16), pady=7)
+        ttk.Label(panel, textvariable=self.run_info, style="Panel.TLabel").grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Label(panel, text="已固定起点", style="Panel.TLabel").grid(row=6, column=0, sticky="w", padx=(0, 16), pady=7)
         self.fixed_start = tk.StringVar(value="还没选起点")
-        ttk.Label(panel, textvariable=self.fixed_start, style="Panel.TLabel").grid(row=5, column=1, columnspan=2, sticky="w", pady=7)
+        ttk.Label(panel, textvariable=self.fixed_start, style="Panel.TLabel").grid(row=6, column=1, columnspan=2, sticky="w", pady=7)
 
         actions = ttk.Frame(self.root)
         actions.pack(fill="x", padx=28, pady=(8, 4))
@@ -531,6 +538,7 @@ class RunnerApp:
                            "speed": str(pace_to_speed(float(self.pace.get()))),
                            "minutes": self.duration.get(),
                            "profile": VARIATION_PROFILES[self.profile.get()],
+                           "joyrun_mode": "1" if self.joyrun_mode.get() else "0",
                            "sdk": "", "serial": "", "avd": "",
                            "last_lat": str(last_lat), "last_lng": str(last_lng)})
         except (OSError, ValueError, OverflowError):
@@ -858,7 +866,8 @@ class RunnerApp:
             payload = {"route": run["file"], "speed": pace_to_speed(pace),
                        "distance": target_m, "minutes": minutes, "profile": profile,
                        "lat_offset": lat_off, "lng_offset": lng_off,
-                       "speed_factor": speed_factor, "start_delay": delay}
+                       "speed_factor": speed_factor, "start_delay": delay,
+                       "joyrun_mode": bool(self.joyrun_mode.get())}
             if write_start_signal(signal_file, payload):
                 self.write_log(f"[{dev['name'] or udid}] 开始信号已发送。")
                 dev["start_watchdog_at"] = time.monotonic()
@@ -869,15 +878,19 @@ class RunnerApp:
             self.write_log(f"[{dev['name'] or udid}] 正忙（{dev.get('task') or '任务'}中），这次没开始。")
             return False
         self._reset_progress(udid)
-        self.write_log(f"[{dev['name'] or udid}] 开始模拟：目标 {target_m / 1000:.2f} 公里 / {pace:.2f} 分/公里")
-        if self.execute_device(udid, ("--run", "--route", run["file"],
+        mode_text = "悦跑圈模式" if self.joyrun_mode.get() else "健悦模式"
+        self.write_log(f"[{dev['name'] or udid}] 开始模拟（{mode_text}）：目标 {target_m / 1000:.2f} 公里 / {pace:.2f} 分/公里")
+        run_args = ("--run", "--route", run["file"],
                                       "--speed", str(pace_to_speed(pace)),
                                       "--distance", str(target_m),
                                       "--minutes", str(minutes), "--profile", profile,
                                       "--lat-offset", str(lat_off),
                                       "--lng-offset", str(lng_off),
                                       "--speed-factor", str(speed_factor),
-                                      "--start-delay", str(delay)), name="模拟"):
+                                      "--start-delay", str(delay))
+        if self.joyrun_mode.get():
+            run_args += ("--joyrun-mode",)
+        if self.execute_device(udid, run_args, name="模拟"):
             dev["sim_active"] = True
             dev["run_active"] = True
             self.refresh_buttons()
