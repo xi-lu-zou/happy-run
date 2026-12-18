@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from app_info import APP_VERSION
-from app_settings import DEFAULTS, parse_joyrun_interval, validate_run
+from app_settings import DEFAULTS, parse_push_interval, validate_run
 from session_control import RunStopped, raise_if_stopped
 
 
@@ -48,6 +48,13 @@ async def start_tunnel():
     await async_cli_start_tunnel(await create_using_usbmux(), script_mode=True)
 
 
+def _args_push_interval(args):
+    """CLI 推点间隔：新参数 --push-interval；旧 --joyrun-mode 开时用旧间隔。"""
+    if getattr(args, "joyrun_mode", False):
+        return parse_push_interval(getattr(args, "joyrun_interval", 0.1))
+    return parse_push_interval(getattr(args, "push_interval", 1.0))
+
+
 def run_main(args):
     import config
     from ios_session import run_async, run_ios
@@ -59,10 +66,7 @@ def run_main(args):
     # 快乐跑步：按本次的目标里程跑（米）。不传则用 config.yaml 里的 targetDistance。
     if getattr(args, "distance", 0):
         variation["targetDistance"] = float(args.distance)
-    if getattr(args, "joyrun_mode", False):
-        variation["joyrunMode"] = True
-        variation["joyrunInterval"] = parse_joyrun_interval(
-            getattr(args, "joyrun_interval", 0.1))
+    variation["pushInterval"] = _args_push_interval(args)
     duration = args.minutes * 60 if args.minutes > 0 else None
     if args.start_delay > 0:
         time.sleep(args.start_delay)
@@ -151,10 +155,13 @@ def build_parser():
     parser.add_argument("--distance", type=float, default=0,
                         help="本次目标里程（米），0 表示用 config.yaml 里的 targetDistance")
     parser.add_argument("--profile", default=None)
+    parser.add_argument("--push-interval", type=float, default=1.0,
+                        help="推点间隔时间（秒，0.05~30，默认 1=原健悦校园推法）")
+    # 旧参数兼容（2.4.7 及以前）：--joyrun-mode 开时按 --joyrun-interval。
     parser.add_argument("--joyrun-mode", action="store_true",
-                        help="悦跑圈模式：按 --joyrun-interval 推点、无抖动（默认关，健悦模式）")
+                        help="旧参数兼容：开时按 --joyrun-interval 推点")
     parser.add_argument("--joyrun-interval", type=float, default=0.1,
-                        help="悦跑圈模式推点间隔（秒，0.05~30，默认 0.1）")
+                        help="旧参数兼容：旧模式推点间隔（秒）")
     parser.add_argument("--udid", default="",
                         help="指定设备 UDID（多设备版每台一个 worker）")
     parser.add_argument("--lat-offset", type=float, default=0.0,
@@ -181,8 +188,7 @@ def main():
     if args.events:
         os.environ["IOSREALRUN_EVENTS"] = "1"
     try:
-        if args.joyrun_mode:
-            parse_joyrun_interval(args.joyrun_interval)
+        parse_push_interval(_args_push_interval(args))
         validate_run(args.speed, args.minutes)
         raise_if_stopped()
         if args.backend == "android":
@@ -221,8 +227,7 @@ def main():
                         "lng_offset": args.lng_offset,
                         "speed_factor": args.speed_factor,
                         "start_delay": args.start_delay,
-                        "joyrun_mode": bool(args.joyrun_mode),
-                        "joyrun_interval": args.joyrun_interval}
+                        "push_interval": _args_push_interval(args)}
             run_async(hold_and_run_ios(args.hold_point, args.start_signal,
                                        fallback, udid=args.udid or None))
         elif args.hold_point:

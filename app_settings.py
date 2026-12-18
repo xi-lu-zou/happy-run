@@ -16,8 +16,7 @@ DEFAULTS = {
     "speed": "2.3119",  # 7.21 分/公里（12-11 第 1 次的配速）。
     "minutes": "0",  # 0 表示仅按目标里程停止（健悦校园按里程计分）。
     "profile": "recreational",
-    "joyrun_mode": "0",  # 悦跑圈模式开关（2.4.7）：1 开（按 joyrun_interval 推点、无抖动），0 关=健悦模式。
-    "joyrun_interval": "0.1",  # 悦跑圈模式推点间隔（秒），0.05~30，默认 0.1。
+    "push_interval": "1",  # 推点间隔时间（秒，2.4.8）：默认 1=原健悦校园推法（含横向摆动）；填 10 即 10 秒一个点、坐标原样。
     "serial": "",
     "avd": "",
     "sdk": "",
@@ -84,22 +83,58 @@ def write_start_signal(path, payload) -> bool:
     return True
 
 
+PUSH_INTERVAL_DEFAULT = 1.0
+PUSH_INTERVAL_MIN = 0.05
+PUSH_INTERVAL_MAX = 30.0
+# 旧名别名（2.4.7 及以前的内部调用/旧信号兼容）。
 JOYRUN_INTERVAL_DEFAULT = 0.1
-JOYRUN_INTERVAL_MIN = 0.05
-JOYRUN_INTERVAL_MAX = 30.0
+JOYRUN_INTERVAL_MIN = PUSH_INTERVAL_MIN
+JOYRUN_INTERVAL_MAX = PUSH_INTERVAL_MAX
 
 
-def parse_joyrun_interval(value):
-    """校验悦跑圈推点间隔（秒）：数字、0.05~30，非法抛 ValueError 带中文提示。"""
+def parse_push_interval(value):
+    """校验推点间隔时间（秒）：数字、0.05~30，非法抛 ValueError 带中文提示。"""
     try:
         interval = float(str(value).strip())
     except (TypeError, ValueError):
-        raise ValueError("悦跑圈推点间隔请填数字（秒），比如 0.1、0.5、2、5。") from None
-    if not math.isfinite(interval) or not JOYRUN_INTERVAL_MIN <= interval <= JOYRUN_INTERVAL_MAX:
+        raise ValueError("推点间隔时间请填数字（秒），比如 1、5、10。") from None
+    if not math.isfinite(interval) or not PUSH_INTERVAL_MIN <= interval <= PUSH_INTERVAL_MAX:
         raise ValueError(
-            f"悦跑圈推点间隔要在 {JOYRUN_INTERVAL_MIN}~{JOYRUN_INTERVAL_MAX:g} 秒之间，"
-            "比如 0.1、0.5、2、5。")
+            f"推点间隔时间要在 {PUSH_INTERVAL_MIN}~{PUSH_INTERVAL_MAX:g} 秒之间，"
+            "比如 1、5、10。")
     return interval
+
+
+parse_joyrun_interval = parse_push_interval
+
+
+def resolve_push_interval(data, fallback=None):
+    """从开始信号/参数 dict 解析推点间隔（秒）。
+
+    新字段 push_interval 优先；旧信号（joyrun_mode + joyrun_interval）按
+    旧逻辑换算：开=该间隔、关=1.0。缺失/非法回 fallback（再缺回默认 1.0），
+    不让整次开始作废。
+    """
+    data = data or {}
+    if "push_interval" in data:
+        try:
+            return parse_push_interval(data["push_interval"])
+        except ValueError:
+            pass
+    elif "joyrun_mode" in data:
+        if data.get("joyrun_mode"):
+            try:
+                return parse_push_interval(
+                    data.get("joyrun_interval", JOYRUN_INTERVAL_DEFAULT))
+            except ValueError:
+                return JOYRUN_INTERVAL_DEFAULT
+        return PUSH_INTERVAL_DEFAULT
+    if fallback is not None:
+        try:
+            return parse_push_interval(fallback)
+        except ValueError:
+            pass
+    return PUSH_INTERVAL_DEFAULT
 
 
 def consume_start_signal(path):
@@ -117,13 +152,8 @@ def consume_start_signal(path):
         profile = str(data["profile"])
         # 多设备错开参数必须带回来：以前这里丢掉，正常流程（保持→开始）
         # 多台轨迹完全重合、同时出发，自动错开没生效（2.4.4 修）。
-        joyrun_mode = bool(data.get("joyrun_mode", False))
-        # 旧信号没有间隔字段：默认 0.1；字段坏了也回默认，不让整次开始作废。
-        try:
-            joyrun_interval = parse_joyrun_interval(
-                data.get("joyrun_interval", JOYRUN_INTERVAL_DEFAULT))
-        except ValueError:
-            joyrun_interval = JOYRUN_INTERVAL_DEFAULT
+        # 推点间隔：新信号带 push_interval；旧信号按旧开关逻辑换算。
+        push_interval = resolve_push_interval(data)
         lat_offset = float(data.get("lat_offset", 0.0))
         lng_offset = float(data.get("lng_offset", 0.0))
         speed_factor = float(data.get("speed_factor", 1.0))
@@ -160,7 +190,7 @@ def consume_start_signal(path):
             pass
     return {"route": route, "speed": speed, "distance": distance,
             "minutes": minutes, "profile": profile,
-            "joyrun_mode": joyrun_mode, "joyrun_interval": joyrun_interval,
+            "push_interval": push_interval,
             "lat_offset": lat_offset, "lng_offset": lng_offset,
             "speed_factor": speed_factor, "start_delay": start_delay}
 
@@ -216,6 +246,16 @@ def load_settings(path=None):
         if not isinstance(saved, dict):
             return result
         result.update({key: value for key, value in saved.items() if key in DEFAULTS and isinstance(value, str)})
+        # 旧设置迁移（2.4.8 前）：旧间隔是用户填过的（开关开着，或填了非
+        # 默认 0.1 的值如 10.0）就保留为新推点间隔；没动过则用默认 1 秒。
+        if "push_interval" not in saved:
+            old_mode = saved.get("joyrun_mode") == "1"
+            old_interval = saved.get("joyrun_interval")
+            if old_interval is not None and (old_mode or old_interval != "0.1"):
+                try:
+                    result["push_interval"] = str(parse_push_interval(old_interval))
+                except ValueError:
+                    pass
         validate_run(result["speed"], result["minutes"])
     except (OSError, ValueError, TypeError, OverflowError):
         return dict(DEFAULTS)
@@ -225,12 +265,10 @@ def load_settings(path=None):
         result["route"] = DEFAULTS["route"]
     if result["profile"] not in ("constant", "steady", "recreational", "variable"):
         result["profile"] = DEFAULTS["profile"]
-    if result["joyrun_mode"] not in ("0", "1"):
-        result["joyrun_mode"] = DEFAULTS["joyrun_mode"]
     try:
-        parse_joyrun_interval(result["joyrun_interval"])
+        parse_push_interval(result["push_interval"])
     except ValueError:
-        result["joyrun_interval"] = DEFAULTS["joyrun_interval"]
+        result["push_interval"] = DEFAULTS["push_interval"]
     if result["android_gpu"] not in ("auto", "host", "swiftshader"):
         result["android_gpu"] = DEFAULTS["android_gpu"]
     return result
@@ -242,9 +280,9 @@ def save_settings(settings, path=None):
     saved = {key: str(settings.get(key, default)) for key, default in DEFAULTS.items()}
     # 坏间隔绝不落盘：非法就存默认值（界面层会先拦截并提示，这里是兜底）。
     try:
-        parse_joyrun_interval(saved["joyrun_interval"])
+        parse_push_interval(saved["push_interval"])
     except ValueError:
-        saved["joyrun_interval"] = DEFAULTS["joyrun_interval"]
+        saved["push_interval"] = DEFAULTS["push_interval"]
     fd, temporary = tempfile.mkstemp(prefix="settings-", suffix=".tmp", dir=target.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

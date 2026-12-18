@@ -15,17 +15,14 @@ from geopy.distance import geodesic
 
 from session_control import RunStopped, stop_requested
 from telemetry import TrackingLocation, distance_metres, emit
-from app_settings import JOYRUN_INTERVAL_DEFAULT, parse_joyrun_interval
+from app_settings import PUSH_INTERVAL_DEFAULT, parse_push_interval
 from util.route import FixedRoute
 
 
-DT = 1.0  # 定位推送间隔（秒）：与真 GPS 的 1 秒一个点一致，排查小程序计时冻结（2026-12-13 测试版，待真机验证）
-# 悦跑圈模式（2.4.7 测试）：1 秒一个点时悦跑圈只记约一半；2.4.5 是
-# 0.2 秒+抖动两个变量一起上（推 0.58km 只记 0.11km）；2.4.6 改 5 秒
-# 稀疏推点真机也只记约 0.2km。改成自定义间隔（默认 0.1 秒、0.05~30），
-# 坐标不加任何抖动/摆动，用户自己调间隔单变量验证。
-# 默认关，健悦模式行为完全不变。
-JOYRUN_DT = JOYRUN_INTERVAL_DEFAULT
+DT = 1.0  # 默认推点间隔时间（秒）：1 秒一个点，与真 GPS 一致，也是原健悦校园推法。
+# 推点间隔时间可自定义（2.4.8，0.05~30 秒）：间隔=1 时行为与原版逐点
+# 一致（含横向摆动，摆动在 ios_session 的代理层加）；间隔≠1 时按该间隔
+# 推点、坐标原样（用户真机验证 10 秒一个点对悦跑圈效果好）。
 
 # 配速波动档位，数值均来自公开研究：
 # * Valencia 马拉松 2014-2023（146,108 名跑者）5 km 分段速度 CV：
@@ -379,13 +376,19 @@ async def follow_route(loc_sim, loc, speed, duration_seconds=None, variation=Non
     if len(loc) < 2:
         raise ValueError("路线至少需要两个坐标点。")
     random.seed(time.time())
-    # 悦跑圈模式：用自定义间隔（variation["joyrunInterval"]，缺失/非法回
-    # 默认 0.1）；关时就是原来的 DT，间隔值不影响健悦模式。
-    if (variation or {}).get("joyrunMode"):
+    # 推点间隔时间：variation["pushInterval"]，缺失/非法回默认 1 秒。
+    # 旧 variation（joyrunMode/joyrunInterval）按旧逻辑换算兼容。
+    variation = variation or {}
+    if "pushInterval" in variation:
         try:
-            dt = parse_joyrun_interval(variation.get("joyrunInterval", JOYRUN_DT))
+            dt = parse_push_interval(variation["pushInterval"])
         except ValueError:
-            dt = JOYRUN_DT
+            dt = DT
+    elif variation.get("joyrunMode"):
+        try:
+            dt = parse_push_interval(variation.get("joyrunInterval", 0.1))
+        except ValueError:
+            dt = 0.1
     else:
         dt = DT
     model = build_pace_model(speed, dt, duration_seconds, variation)
