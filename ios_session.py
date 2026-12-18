@@ -9,6 +9,7 @@ from pathlib import Path
 
 from packaging.version import Version
 
+from app_settings import JOYRUN_INTERVAL_DEFAULT, parse_joyrun_interval
 from session_control import RunStopped, interruptible_sleep, raise_if_stopped
 from telemetry import distance_metres, emit
 
@@ -303,7 +304,8 @@ async def run_ios(loc, speed, duration_seconds=None, variation=None,
                     0.0 if attempt == 1 else loop.time() - run_started)
                 proxy = _LoggingLocationProxy(
                     loc_sim, distance_offset=pushed_total, elapsed_offset=offset,
-                    joyrun=bool((variation or {}).get("joyrunMode")))
+                    joyrun=bool((variation or {}).get("joyrunMode")),
+                    joyrun_interval=(variation or {}).get("joyrunInterval"))
                 if attempt == 1:
                     print("开始推送路线定位…", flush=True)
                 else:
@@ -519,6 +521,12 @@ def _run_params_from_payload(payload, fallback):
         variation["targetDistance"] = distance
     if payload.get("joyrun_mode", fallback.get("joyrun_mode")):
         variation["joyrunMode"] = True
+        try:
+            variation["joyrunInterval"] = parse_joyrun_interval(payload.get(
+                "joyrun_interval",
+                fallback.get("joyrun_interval", JOYRUN_INTERVAL_DEFAULT)))
+        except ValueError:
+            variation["joyrunInterval"] = JOYRUN_INTERVAL_DEFAULT
     duration = minutes * 60 if minutes > 0 else None
     return loc, speed, duration, variation
 
@@ -624,7 +632,8 @@ async def hold_and_run_ios(point_file, start_signal_file, fallback=None, udid=No
                     print(f"错开出发：等待 {start_delay:.0f} 秒后开始推送…", flush=True)
                     await interruptible_sleep(start_delay)
                 proxy = _LoggingLocationProxy(
-                    location, joyrun=bool(var.get("joyrunMode")))
+                    location, joyrun=bool(var.get("joyrunMode")),
+                    joyrun_interval=var.get("joyrunInterval"))
                 # 从这里开始计时：断点续跑的剩余时长按播放时间算。
                 run_started = asyncio.get_running_loop().time()
                 try:
@@ -798,10 +807,16 @@ class _LoggingLocationProxy:
     SLOW_STREAK_N = 5
 
     def __init__(self, provider, timeout_s=15, attempts=2, distance_offset=0.0,
-                 elapsed_offset=0.0, joyrun=False):
-        # 悦跑圈模式（2.4.6）：坐标原样发给手机，不加抖动也不加摆动；
+                 elapsed_offset=0.0, joyrun=False, joyrun_interval=None):
+        # 悦跑圈模式（2.4.7）：坐标原样发给手机，不加抖动也不加摆动；
         # 关时走原来的横向摆动，行为与旧版一致。
         self._joyrun = bool(joyrun)
+        try:
+            self._joyrun_interval = parse_joyrun_interval(
+                joyrun_interval if joyrun_interval is not None
+                else JOYRUN_INTERVAL_DEFAULT)
+        except ValueError:
+            self._joyrun_interval = JOYRUN_INTERVAL_DEFAULT
         self._provider = provider
         self._timeout_s = timeout_s
         self._attempts = attempts
@@ -861,14 +876,16 @@ class _LoggingLocationProxy:
                     "拔插一次数据线再试。") from error
         self._last_sent = (w_lat, w_lng)
         self._note_latency(loop.time() - started)
-        log_every = 1 if self._joyrun else self.LOG_EVERY_N
+        # 日志/进度约每 10 秒一行不刷屏：悦跑圈按自定义间隔折算点数，
+        # 健悦模式每 LOG_EVERY_N 点一行。
+        log_every = (max(1, round(10 / self._joyrun_interval))
+                     if self._joyrun else self.LOG_EVERY_N)
         if self._count == 1 or self._count % log_every == 0:
             print(f"正在推送第 {self._count} 个定位点"
                   f"（{w_lat:.5f}, {w_lng:.5f}）", flush=True)
         if self._count % log_every == 0:
             # 实时进度（主界面解析这行更新进度显示）：已推米数和已用秒数
-            # 都是 worker 真实推过的数据，不是猜的。悦跑圈模式 5 秒一个点，
-            # 每点一行进度；健悦模式每 10 个点一行。
+            # 都是 worker 真实推过的数据，不是猜的。
             print(f"进度：已推 {self.pushed_distance_m:.0f} 米，"
                   f"用时 {self.elapsed_seconds:.0f} 秒", flush=True)
 

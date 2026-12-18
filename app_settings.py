@@ -16,7 +16,8 @@ DEFAULTS = {
     "speed": "2.3119",  # 7.21 分/公里（12-11 第 1 次的配速）。
     "minutes": "0",  # 0 表示仅按目标里程停止（健悦校园按里程计分）。
     "profile": "recreational",
-    "joyrun_mode": "0",  # 悦跑圈模式开关（2.4.6）：1 开（5 秒推一个点、无抖动），0 关=健悦模式。
+    "joyrun_mode": "0",  # 悦跑圈模式开关（2.4.7）：1 开（按 joyrun_interval 推点、无抖动），0 关=健悦模式。
+    "joyrun_interval": "0.1",  # 悦跑圈模式推点间隔（秒），0.05~30，默认 0.1。
     "serial": "",
     "avd": "",
     "sdk": "",
@@ -83,6 +84,24 @@ def write_start_signal(path, payload) -> bool:
     return True
 
 
+JOYRUN_INTERVAL_DEFAULT = 0.1
+JOYRUN_INTERVAL_MIN = 0.05
+JOYRUN_INTERVAL_MAX = 30.0
+
+
+def parse_joyrun_interval(value):
+    """校验悦跑圈推点间隔（秒）：数字、0.05~30，非法抛 ValueError 带中文提示。"""
+    try:
+        interval = float(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError("悦跑圈推点间隔请填数字（秒），比如 0.1、0.5、2、5。") from None
+    if not math.isfinite(interval) or not JOYRUN_INTERVAL_MIN <= interval <= JOYRUN_INTERVAL_MAX:
+        raise ValueError(
+            f"悦跑圈推点间隔要在 {JOYRUN_INTERVAL_MIN}~{JOYRUN_INTERVAL_MAX:g} 秒之间，"
+            "比如 0.1、0.5、2、5。")
+    return interval
+
+
 def consume_start_signal(path):
     """读开始信号：没有、损坏、过期（超 10 分钟）、缺关键字段都返回 None
     （并清掉残留文件）。新鲜的返回 payload dict，并删掉文件（只触发一次）。
@@ -99,6 +118,12 @@ def consume_start_signal(path):
         # 多设备错开参数必须带回来：以前这里丢掉，正常流程（保持→开始）
         # 多台轨迹完全重合、同时出发，自动错开没生效（2.4.4 修）。
         joyrun_mode = bool(data.get("joyrun_mode", False))
+        # 旧信号没有间隔字段：默认 0.1；字段坏了也回默认，不让整次开始作废。
+        try:
+            joyrun_interval = parse_joyrun_interval(
+                data.get("joyrun_interval", JOYRUN_INTERVAL_DEFAULT))
+        except ValueError:
+            joyrun_interval = JOYRUN_INTERVAL_DEFAULT
         lat_offset = float(data.get("lat_offset", 0.0))
         lng_offset = float(data.get("lng_offset", 0.0))
         speed_factor = float(data.get("speed_factor", 1.0))
@@ -135,7 +160,7 @@ def consume_start_signal(path):
             pass
     return {"route": route, "speed": speed, "distance": distance,
             "minutes": minutes, "profile": profile,
-            "joyrun_mode": joyrun_mode,
+            "joyrun_mode": joyrun_mode, "joyrun_interval": joyrun_interval,
             "lat_offset": lat_offset, "lng_offset": lng_offset,
             "speed_factor": speed_factor, "start_delay": start_delay}
 
@@ -202,6 +227,10 @@ def load_settings(path=None):
         result["profile"] = DEFAULTS["profile"]
     if result["joyrun_mode"] not in ("0", "1"):
         result["joyrun_mode"] = DEFAULTS["joyrun_mode"]
+    try:
+        parse_joyrun_interval(result["joyrun_interval"])
+    except ValueError:
+        result["joyrun_interval"] = DEFAULTS["joyrun_interval"]
     if result["android_gpu"] not in ("auto", "host", "swiftshader"):
         result["android_gpu"] = DEFAULTS["android_gpu"]
     return result
@@ -211,6 +240,11 @@ def save_settings(settings, path=None):
     target = Path(path) if path else data_dir() / "settings.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     saved = {key: str(settings.get(key, default)) for key, default in DEFAULTS.items()}
+    # 坏间隔绝不落盘：非法就存默认值（界面层会先拦截并提示，这里是兜底）。
+    try:
+        parse_joyrun_interval(saved["joyrun_interval"])
+    except ValueError:
+        saved["joyrun_interval"] = DEFAULTS["joyrun_interval"]
     fd, temporary = tempfile.mkstemp(prefix="settings-", suffix=".tmp", dir=target.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

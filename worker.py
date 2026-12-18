@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from app_info import APP_VERSION
-from app_settings import DEFAULTS, validate_run
+from app_settings import DEFAULTS, parse_joyrun_interval, validate_run
 from session_control import RunStopped, raise_if_stopped
 
 
@@ -61,6 +61,8 @@ def run_main(args):
         variation["targetDistance"] = float(args.distance)
     if getattr(args, "joyrun_mode", False):
         variation["joyrunMode"] = True
+        variation["joyrunInterval"] = parse_joyrun_interval(
+            getattr(args, "joyrun_interval", 0.1))
     duration = args.minutes * 60 if args.minutes > 0 else None
     if args.start_delay > 0:
         time.sleep(args.start_delay)
@@ -150,7 +152,9 @@ def build_parser():
                         help="本次目标里程（米），0 表示用 config.yaml 里的 targetDistance")
     parser.add_argument("--profile", default=None)
     parser.add_argument("--joyrun-mode", action="store_true",
-                        help="悦跑圈模式：5 秒推一个点、无抖动（默认关，健悦模式）")
+                        help="悦跑圈模式：按 --joyrun-interval 推点、无抖动（默认关，健悦模式）")
+    parser.add_argument("--joyrun-interval", type=float, default=0.1,
+                        help="悦跑圈模式推点间隔（秒，0.05~30，默认 0.1）")
     parser.add_argument("--udid", default="",
                         help="指定设备 UDID（多设备版每台一个 worker）")
     parser.add_argument("--lat-offset", type=float, default=0.0,
@@ -177,6 +181,8 @@ def main():
     if args.events:
         os.environ["IOSREALRUN_EVENTS"] = "1"
     try:
+        if args.joyrun_mode:
+            parse_joyrun_interval(args.joyrun_interval)
         validate_run(args.speed, args.minutes)
         raise_if_stopped()
         if args.backend == "android":
@@ -215,7 +221,8 @@ def main():
                         "lng_offset": args.lng_offset,
                         "speed_factor": args.speed_factor,
                         "start_delay": args.start_delay,
-                        "joyrun_mode": bool(args.joyrun_mode)}
+                        "joyrun_mode": bool(args.joyrun_mode),
+                        "joyrun_interval": args.joyrun_interval}
             run_async(hold_and_run_ios(args.hold_point, args.start_signal,
                                        fallback, udid=args.udid or None))
         elif args.hold_point:

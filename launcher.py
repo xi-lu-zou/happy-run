@@ -17,7 +17,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from app_info import APP_VERSION
-from app_settings import load_settings, save_settings, validate_campus_settings
+from app_settings import (load_settings, parse_joyrun_interval, save_settings,
+                          validate_campus_settings)
 from campus_runs import pace_to_speed, pick_route_for_distance, route_start, speed_to_pace
 from session_control import STOP_FILE_ENV
 from external_process import external_popen
@@ -400,11 +401,23 @@ class RunnerApp:
         ttk.Label(panel, text="模拟真人速度起伏", style="Panel.TLabel").grid(row=3, column=2, sticky="w", padx=(12, 0), pady=7)
         ttk.Label(panel, text="悦跑圈模式", style="Panel.TLabel").grid(row=4, column=0, sticky="w", padx=(0, 16), pady=7)
         self.joyrun_mode = tk.BooleanVar(value=self.settings.get("joyrun_mode") == "1")
-        joyrun_box = ttk.Checkbutton(panel, text="开启（测试）", variable=self.joyrun_mode,
+        joyrun_row = ttk.Frame(panel, style="Panel.TFrame")
+        joyrun_row.grid(row=4, column=1, sticky="w", pady=7)
+        joyrun_box = ttk.Checkbutton(joyrun_row, text="开启（测试）", variable=self.joyrun_mode,
                                      command=self.save_preferences)
-        joyrun_box.grid(row=4, column=1, sticky="w", pady=7)
+        joyrun_box.pack(side="left")
         self.controls.append((joyrun_box, "normal"))
-        ttk.Label(panel, text="关=健悦校园模式；开=5 秒推点，测悦跑圈采点", style="Panel.TLabel").grid(row=4, column=2, sticky="w", padx=(12, 0), pady=7)
+        ttk.Label(joyrun_row, text="间隔", style="Panel.TLabel").pack(side="left", padx=(12, 4))
+        self.joyrun_interval = tk.StringVar(
+            value=self.settings.get("joyrun_interval", "0.1"))
+        joyrun_interval_entry = ttk.Entry(
+            joyrun_row, textvariable=self.joyrun_interval, width=7)
+        joyrun_interval_entry.pack(side="left")
+        self.controls.append((joyrun_interval_entry, "normal"))
+        joyrun_interval_entry.bind("<FocusOut>", self._joyrun_interval_focus_out)
+        joyrun_interval_entry.bind("<Return>", self._joyrun_interval_focus_out)
+        ttk.Label(joyrun_row, text="秒", style="Panel.TLabel").pack(side="left", padx=(4, 0))
+        ttk.Label(panel, text="关=健悦校园模式；开=按右侧间隔推点，测悦跑圈采点", style="Panel.TLabel").grid(row=4, column=2, sticky="w", padx=(12, 0), pady=7)
         self.run_info = tk.StringVar(value="")
         ttk.Label(panel, textvariable=self.run_info, style="Panel.TLabel").grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Label(panel, text="已固定起点", style="Panel.TLabel").grid(row=6, column=0, sticky="w", padx=(0, 16), pady=7)
@@ -524,6 +537,35 @@ class RunnerApp:
             where = f"目标 {target_m / 1000:.2f} 公里（走 {run['label']} 路线）。"
         self.run_info.set(where + (message if ok else '⚠ ' + message))
 
+    def _joyrun_interval_value(self):
+        """当前间隔框的合法值；非法时回上次保存的合法值（开始前已拦截提示）。"""
+        try:
+            return parse_joyrun_interval(self.joyrun_interval.get())
+        except ValueError:
+            try:
+                return parse_joyrun_interval(self.settings.get("joyrun_interval", "0.1"))
+            except ValueError:
+                return 0.1
+
+    def _joyrun_interval_for_save(self):
+        # 合法才存新值并记为上次合法值；非法保留旧值，坏值不落盘。
+        try:
+            value = parse_joyrun_interval(self.joyrun_interval.get())
+        except ValueError:
+            return self.settings.get("joyrun_interval", "0.1")
+        self.settings["joyrun_interval"] = str(value)
+        return str(value)
+
+    def _joyrun_interval_focus_out(self, _event=None):
+        try:
+            value = parse_joyrun_interval(self.joyrun_interval.get())
+        except ValueError as error:
+            messagebox.showerror("配置错误", str(error))
+            self.joyrun_interval.set(self.settings.get("joyrun_interval", "0.1"))
+            return
+        self.joyrun_interval.set(str(value))
+        self.save_preferences()
+
     def save_preferences(self):
         try:
             # 存盘只存内置校园路线：手画轨迹只在本次运行有效，下次打开按里程重挑。
@@ -539,6 +581,7 @@ class RunnerApp:
                            "minutes": self.duration.get(),
                            "profile": VARIATION_PROFILES[self.profile.get()],
                            "joyrun_mode": "1" if self.joyrun_mode.get() else "0",
+                           "joyrun_interval": self._joyrun_interval_for_save(),
                            "sdk": "", "serial": "", "avd": "",
                            "last_lat": str(last_lat), "last_lng": str(last_lng)})
         except (OSError, ValueError, OverflowError):
@@ -867,7 +910,8 @@ class RunnerApp:
                        "distance": target_m, "minutes": minutes, "profile": profile,
                        "lat_offset": lat_off, "lng_offset": lng_off,
                        "speed_factor": speed_factor, "start_delay": delay,
-                       "joyrun_mode": bool(self.joyrun_mode.get())}
+                       "joyrun_mode": bool(self.joyrun_mode.get()),
+                       "joyrun_interval": self._joyrun_interval_value()}
             if write_start_signal(signal_file, payload):
                 self.write_log(f"[{dev['name'] or udid}] 开始信号已发送。")
                 dev["start_watchdog_at"] = time.monotonic()
@@ -889,7 +933,8 @@ class RunnerApp:
                                       "--speed-factor", str(speed_factor),
                                       "--start-delay", str(delay))
         if self.joyrun_mode.get():
-            run_args += ("--joyrun-mode",)
+            run_args += ("--joyrun-mode", "--joyrun-interval",
+                         str(self._joyrun_interval_value()))
         if self.execute_device(udid, run_args, name="模拟"):
             dev["sim_active"] = True
             dev["run_active"] = True
@@ -921,6 +966,12 @@ class RunnerApp:
             messagebox.showerror("不符合健悦校园规则", message)
             self.status.set(message)
             return None
+        if self.joyrun_mode.get():
+            try:
+                parse_joyrun_interval(self.joyrun_interval.get())
+            except ValueError as error:
+                messagebox.showerror("配置错误", str(error))
+                return None
         profile = VARIATION_PROFILES.get(self.profile.get(), "recreational")
         return run, pace, minutes, profile, target_m
 
